@@ -293,7 +293,7 @@ This software is licensed under the [Creative Commons Attribution-NonCommercial-
 <br />
 
 ### Primary Author &amp; Systems Architecture
-- **Aureus K'Tharr** — Creator, systems architecture, Furcadia protocol &amp; asset reverse-engineering, multi-platform packaging, and engineering direction.
+- **Morgan Lowe** — Creator, systems architecture, Furcadia protocol &amp; asset reverse-engineering, multi-platform packaging, and engineering direction.
 - **Aureus K'Tharr** — Testing, packaging, and UI engineering.
 
 ### AI Model Collaborators
