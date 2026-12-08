@@ -258,6 +258,8 @@ Local configuration is stored at `~/.config/furcadia-native/config.ini` on Linux
 
 ## Project status
 
+Release 3.2.1 updates repository URLs, AppStream/Flatpak metadata, packaging scripts, and the GitHub update check endpoint for the migration to `Aureustaur/native-furcadia`.
+
 Release 3.2.0 makes notification popups configurable. **Settings → Notifications, Popups & Taskbar Flash** now chooses where alerts appear — a **System popup** from the desktop notification service, an **In-app banner** in the client window, or **Both** — along with **Popup urgency** (Low / Normal / Critical), **Popup duration** (0–120 seconds; 0 uses the desktop default), and whether popups only fire while the window is unfocused or in the tray. A **Send test popup** button reports the result, Linux now delivers popups directly over D-Bus so they also work in Flatpak and AppImage sandboxes, and whisper tabs gain an optional 24-hour `HH:MM` timestamp on each line (Settings → Whispers & Chat Behavior).
 
 Release 3.1.1 adds an **Ignores** section to Settings. It lists every furre you have ignored, with a **Remove** button for each and a name field to add one by hand (**Add** or Enter), reading and writing the same persisted list (`ignores=` in `config.ini`) that the player menu, the whisper-tab button, and `ignore` command use. The section also notes that ignoring is one-way: the ignored furre still sees your speech and would have to ignore you back.
