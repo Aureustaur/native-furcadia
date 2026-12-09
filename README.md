@@ -1,24 +1,22 @@
 <div align="center">
+  <a id="readme-top"></a>
   <img src="native-icon.png" alt="Native Furcadia icon" width="96" />
-  <h1>Native Furcadia</h1>
-  <p><strong>A fast, standalone native desktop client for exploring Furcadia dreams, trading, roleplaying, and keeping up with the people you know — on Linux, Windows, and macOS, with no Wine required.</strong></p>
-  <p>
-    <img src="https://img.shields.io/github/v/release/Aureustaur/native-furcadia?label=Version&style=flat-square" alt="Latest release" />
-    <img src="https://img.shields.io/badge/License-CC%20BY--NC--SA%204.0-blue?style=flat-square" alt="CC BY-NC-SA 4.0 license" />
-    <img src="https://img.shields.io/badge/Platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey?style=flat-square" alt="Linux, Windows, and macOS" />
-    <img src="https://img.shields.io/badge/Stack-Rust%20%7C%20egui-orange?style=flat-square&logo=rust&logoColor=white" alt="Built with Rust and egui" />
-  </p>
-  <p>
-    <a href="https://github.com/Aureustaur/native-furcadia/wiki">Wiki</a>
-    ·
-    <a href="https://github.com/Aureustaur/native-furcadia/releases">Releases</a>
-    ·
-    <a href="https://github.com/Aureustaur/native-furcadia/issues">Report a Bug</a>
-    ·
-    <a href="https://github.com/Aureustaur/native-furcadia/issues">Request a Feature</a>
-    ·
-    <a href="https://github.com/Aureustaur/native-furcadia/security">Security</a>
-  </p>
+
+  # Native Furcadia
+
+  **A fast, standalone native desktop client for exploring Furcadia dreams, trading, roleplaying, and keeping up with the people you know — on Linux, Windows, and macOS, with no Wine required.**
+
+  [![Version: v3.2.1](https://img.shields.io/badge/Version-v3.2.1-success.svg)](https://github.com/Aureustaur/native-furcadia/releases)
+  [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0-blue.svg)](LICENSE)
+  [![Platform: Linux | Windows | macOS](https://img.shields.io/badge/Platform-Linux_%7C_Windows_%7C_macOS-orange.svg)](#get-the-client)
+  [![Stack: Rust | egui](https://img.shields.io/badge/Stack-Rust_%7C_egui-red.svg)](#why-native-furcadia)
+  [![Local-First: No AI | No Telemetry](https://img.shields.io/badge/Local--First-No_AI_%7C_No_Telemetry-success.svg)](#data-and-privacy)
+
+  [**Wiki**](https://github.com/Aureustaur/native-furcadia/wiki) · [**Releases**](https://github.com/Aureustaur/native-furcadia/releases) · [**Report Bug**](https://github.com/Aureustaur/native-furcadia/issues) · [**Request Feature**](https://github.com/Aureustaur/native-furcadia/issues) · [**Security**](SECURITY.md)
+
+  ---
+
+  [Why Native Furcadia](#why-native-furcadia) · [Features](#features) · [Get the Client](#get-the-client) · [Build](#build-from-source--build-packages) · [CLI](#command-line-client) · [Privacy](#data-and-privacy) · [Status](#project-status)
 </div>
 
 ---
@@ -318,6 +316,13 @@ This software is licensed under the [Creative Commons Attribution-NonCommercial-
 
 </details>
 
-<p align="center">
-  <img src="bear-built-logo.png" alt="Bear Built" width="180" />
-</p>
+<div align="center">
+  <br />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/bear-built-logo-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/bear-built-logo-light.png" />
+    <img src="assets/bear-built-logo-dark.png" alt="Bear Built" width="180" />
+  </picture>
+  <p><strong>Created and Engineered by Aureus K'Tharr</strong></p>
+  <p><a href="#readme-top">↑ Back to top</a></p>
+</div>
