@@ -7,9 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-13
+
 ### Added
 
+- Settings shows the client version at the top right of the header, and the heading wraps so the label stays visible in a narrow window or with a large font.
 - Added `SECURITY.md` and `CHANGELOG.md` and aligned README layout with the Bear Built portfolio standard.
+
+### Fixed
+
+- Restored the per-character Main Chat mention nickname field in **Settings → Notifications**. Each character keeps its own list, and background character tabs alert on their own list.
+
+### Changed
+
+- Nickname edits are saved on focus loss, Settings close, hide to tray, or app exit instead of on every keystroke, so a cloud sync folder is not written twice per typed character. Opening Settings no longer adds empty nickname lines to `config.ini`.
 
 ## [3.2.1] - 2026-12-07
 
