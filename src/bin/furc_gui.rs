@@ -2482,6 +2482,9 @@ struct FurcadiaApp {
     applied_font_size: u16,
     settings_open: bool,
     show_settings_tab: bool,
+    /// True when the Settings page was open on the previous frame, so closing it
+    /// can save the nickname field even if that field never reported focus loss.
+    settings_was_open: bool,
     sync_folder: String,
     sync_folder_input: String,
     sync_folder_message: Option<String>,
@@ -3134,6 +3137,7 @@ impl FurcadiaApp {
             applied_font_size: 0,
             settings_open: false,
             show_settings_tab: false,
+            settings_was_open: false,
             sync_folder: cfg.sync_folder.clone(),
             sync_folder_input: cfg.sync_folder.clone(),
             sync_folder_message: None,
@@ -8917,6 +8921,13 @@ impl eframe::App for FurcadiaApp {
             self.bear_logo = Some(logo::load_logo(ctx));
         }
 
+        // Save when the Settings page closes, even if the nickname field still had
+        // focus and never reported lost_focus (Ctrl+W, Back to Game, or any other route).
+        if self.settings_was_open && !self.show_settings_tab {
+            self.save_config();
+        }
+        self.settings_was_open = self.show_settings_tab;
+
         match self.screen {
             AppScreen::Login => self.render_login_screen(ctx),
             AppScreen::CharacterSelect => self.render_character_select_screen(ctx),
@@ -10254,27 +10265,26 @@ impl FurcadiaApp {
                     let active_name = self.active_character_name();
                     ui.label(format!("Nicknames for {active_name}:"));
                     let key = shortname_key(&active_name);
-                    let edited;
                     {
                         let nicknames = self
                             .mention_nicknames_by_character
                             .entry(key)
                             .or_default();
-                        edited = ui
-                            .add(
-                                egui::TextEdit::singleline(nicknames)
-                                    .hint_text("Aur, Bear")
-                                    .desired_width(200.0),
-                            )
-                            .changed();
-                    }
-                    if edited {
-                        self.save_config();
+                        let response = ui.add(
+                            egui::TextEdit::singleline(nicknames)
+                                .hint_text("Aur, Bear")
+                                .desired_width(200.0),
+                        );
+                        // Save on focus loss only, so typing does not write the config
+                        // (and any cloud-synced copy of it) on every keystroke.
+                        if response.lost_focus() {
+                            self.save_config();
+                        }
                     }
                 });
                 ui.label(
                     RichText::new(
-                        "Saved for this character only. Separate the nicknames with commas. Alerts fire when one of them or the character name appears in Main Chat.",
+                        "Saved for this character only when you leave the field. Separate the nicknames with commas. Alerts fire when one of them or the character name appears in Main Chat.",
                     )
                     .size(11.0)
                     .color(Color32::GRAY),
