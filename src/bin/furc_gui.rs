@@ -2485,6 +2485,8 @@ struct FurcadiaApp {
     /// True when the Settings page was open on the previous frame, so closing it
     /// can save the nickname field even if that field never reported focus loss.
     settings_was_open: bool,
+    /// True when the nickname field changed since the last config write.
+    nickname_edit_pending: bool,
     sync_folder: String,
     sync_folder_input: String,
     sync_folder_message: Option<String>,
@@ -3138,6 +3140,7 @@ impl FurcadiaApp {
             settings_open: false,
             show_settings_tab: false,
             settings_was_open: false,
+            nickname_edit_pending: false,
             sync_folder: cfg.sync_folder.clone(),
             sync_folder_input: cfg.sync_folder.clone(),
             sync_folder_message: None,
@@ -3224,6 +3227,14 @@ impl FurcadiaApp {
         let _ = self.current_config().save_default();
     }
 
+    /// Writes the config only when the nickname field has text that was not saved yet.
+    fn save_nickname_edit_if_pending(&mut self) {
+        if self.nickname_edit_pending {
+            self.nickname_edit_pending = false;
+            self.save_config();
+        }
+    }
+
     fn current_config(&self) -> ClientConfig {
         let character = self
             .selected_character()
@@ -3256,9 +3267,10 @@ impl FurcadiaApp {
                 character_portraits.entry(key).or_insert(pid);
             }
         }
+        let mention_nicknames_by_character =
+            nickname_entries_with_text(&self.mention_nicknames_by_character);
         let mention_nicknames =
-            mention_nicknames_for(&self.mention_nicknames_by_character, &character).to_owned();
-        let mention_nicknames_by_character = self.mention_nicknames_by_character.clone();
+            mention_nicknames_for(&mention_nicknames_by_character, &character).to_owned();
         let mut cfg = ClientConfig {
             email: self.email.clone(),
             character,            password: self.password.clone(),
@@ -8472,6 +8484,18 @@ fn is_self_or_system_chat_line(plain: &str, char_name: &str) -> bool {
     false
 }
 
+/// Copies only nickname entries that still have text. Opening Settings never
+/// creates an entry, and this also drops empty entries left by older builds.
+fn nickname_entries_with_text(
+    by_character: &std::collections::BTreeMap<String, String>,
+) -> std::collections::BTreeMap<String, String> {
+    by_character
+        .iter()
+        .filter(|(key, nicknames)| !key.is_empty() && !nicknames.trim().is_empty())
+        .map(|(key, nicknames)| (key.clone(), nicknames.clone()))
+        .collect()
+}
+
 /// Returns the Main Chat nickname list saved for `character_name`, or an empty
 /// string when that character has none. Names use the same normalization as the
 /// config file, so case, spaces and punctuation do not matter.
@@ -8719,6 +8743,7 @@ fn withdraw_x11_window(window_id: u32) {
 
 impl FurcadiaApp {
     fn hide_to_tray(&mut self, ctx: &egui::Context) {
+        self.save_nickname_edit_if_pending();
         if self.tray.is_active() && !self.is_wayland {
             self.hidden_in_tray = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
@@ -8924,7 +8949,7 @@ impl eframe::App for FurcadiaApp {
         // Save when the Settings page closes, even if the nickname field still had
         // focus and never reported lost_focus (Ctrl+W, Back to Game, or any other route).
         if self.settings_was_open && !self.show_settings_tab {
-            self.save_config();
+            self.save_nickname_edit_if_pending();
         }
         self.settings_was_open = self.show_settings_tab;
 
@@ -9768,17 +9793,26 @@ impl FurcadiaApp {
     fn render_settings_tab(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let accent = self.ui_accent();
         ui.horizontal(|ui| {
-            ui.heading(
-                RichText::new("Native Client Settings & Configuration")
-                    .strong()
-                    .color(accent),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // Place the version first on the right so it keeps its space. The heading
+            // then wraps in the width that is left, so the label stays visible in a
+            // narrow window or with a large font.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 ui.label(
                     RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
                         .size(12.0)
                         .color(Color32::LIGHT_GRAY),
                 );
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Native Client Settings & Configuration")
+                                .heading()
+                                .strong()
+                                .color(accent),
+                        )
+                        .wrap(),
+                    );
+                });
             });
         });
         ui.add_space(4.0);
@@ -10265,21 +10299,30 @@ impl FurcadiaApp {
                     let active_name = self.active_character_name();
                     ui.label(format!("Nicknames for {active_name}:"));
                     let key = shortname_key(&active_name);
-                    {
-                        let nicknames = self
-                            .mention_nicknames_by_character
-                            .entry(key)
-                            .or_default();
-                        let response = ui.add(
-                            egui::TextEdit::singleline(nicknames)
-                                .hint_text("Aur, Bear")
-                                .desired_width(200.0),
-                        );
-                        // Save on focus loss only, so typing does not write the config
-                        // (and any cloud-synced copy of it) on every keystroke.
-                        if response.lost_focus() {
-                            self.save_config();
+                    // Take the entry without creating one, so opening Settings does not
+                    // add an empty nickname line to the config.
+                    let mut text = self
+                        .mention_nicknames_by_character
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or_default();
+                    let response = ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .hint_text("Aur, Bear")
+                            .desired_width(200.0),
+                    );
+                    if response.changed() {
+                        if text.is_empty() {
+                            self.mention_nicknames_by_character.remove(&key);
+                        } else {
+                            self.mention_nicknames_by_character.insert(key, text);
                         }
+                        self.nickname_edit_pending = true;
+                    }
+                    // Save on focus loss only, so typing does not write the config
+                    // (and any cloud-synced copy of it) on every keystroke.
+                    if response.lost_focus() {
+                        self.save_nickname_edit_if_pending();
                     }
                 });
                 ui.label(
@@ -22283,6 +22326,22 @@ mod tests {
         assert_eq!(posture_from_wire_pose(4), 0);
         assert_eq!(posture_from_wire_pose(3), 1);
         assert_eq!(posture_from_wire_pose(6), 2);
+    }
+
+    #[test]
+    fn nickname_config_entries_keep_only_entries_with_text() {
+        let entries = std::collections::BTreeMap::from([
+            ("aureusktharr".to_owned(), "Aur, Bear".to_owned()),
+            ("amaladevi".to_owned(), "   ".to_owned()),
+            ("bentlaykarthorn".to_owned(), String::new()),
+            (String::new(), "Ignored".to_owned()),
+        ]);
+        let kept = nickname_entries_with_text(&entries);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            kept.get("aureusktharr").map(String::as_str),
+            Some("Aur, Bear")
+        );
     }
 
     #[test]
