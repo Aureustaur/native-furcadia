@@ -2452,9 +2452,7 @@ struct FurcadiaApp {
     flash_taskbar_on_message: bool,
     flash_taskbar_on_main_chat: bool,
     blink_tray_on_alert: bool,
-    mention_nicknames: String,
     mention_nicknames_by_character: std::collections::BTreeMap<String, String>,
-    mention_nickname_character_key: String,
     sound_enabled: bool,
     music_enabled: bool,
     minimize_to_tray: bool,
@@ -2803,11 +2801,6 @@ impl FurcadiaApp {
 
         let cfg = ClientConfig::load_default();
         let mention_nicknames_by_character = cfg.mention_nicknames_by_character.clone();
-        let mention_nickname_character_key = shortname_key(&cfg.character);
-        let mention_nicknames = mention_nicknames_by_character
-            .get(&mention_nickname_character_key)
-            .cloned()
-            .unwrap_or_else(|| cfg.mention_nicknames.clone());
         AssetLocator::purge_mislabeled_species_cache();
         let assets = AssetLocator::discover();
         let discovered_import_dirs = discover_default_windows_furcadia_dirs();
@@ -3105,9 +3098,7 @@ impl FurcadiaApp {
             flash_taskbar_on_message: cfg.flash_taskbar_on_message,
             flash_taskbar_on_main_chat: cfg.flash_taskbar_on_main_chat,
             blink_tray_on_alert: cfg.blink_tray_on_alert,
-            mention_nicknames,
             mention_nicknames_by_character,
-            mention_nickname_character_key,
             sound_enabled: cfg.sound_enabled,
             music_enabled: cfg.music_enabled,
             minimize_to_tray: cfg.minimize_to_tray,
@@ -3229,16 +3220,6 @@ impl FurcadiaApp {
         let _ = self.current_config().save_default();
     }
 
-    fn sync_active_character_mention_nicknames(&mut self) {
-        let active_name = self.active_character_name();
-        sync_mention_nicknames_for_character(
-            &mut self.mention_nicknames_by_character,
-            &mut self.mention_nickname_character_key,
-            &mut self.mention_nicknames,
-            &active_name,
-        );
-    }
-
     fn current_config(&self) -> ClientConfig {
         let character = self
             .selected_character()
@@ -3271,13 +3252,9 @@ impl FurcadiaApp {
                 character_portraits.entry(key).or_insert(pid);
             }
         }
-        let mut mention_nicknames_by_character = self.mention_nicknames_by_character.clone();
-        if !self.mention_nickname_character_key.is_empty() {
-            mention_nicknames_by_character.insert(
-                self.mention_nickname_character_key.clone(),
-                self.mention_nicknames.clone(),
-            );
-        }
+        let mention_nicknames =
+            mention_nicknames_for(&self.mention_nicknames_by_character, &character).to_owned();
+        let mention_nicknames_by_character = self.mention_nicknames_by_character.clone();
         let mut cfg = ClientConfig {
             email: self.email.clone(),
             character,            password: self.password.clone(),
@@ -3301,7 +3278,7 @@ impl FurcadiaApp {
             flash_taskbar_on_message: self.flash_taskbar_on_message,
             flash_taskbar_on_main_chat: self.flash_taskbar_on_main_chat,
             blink_tray_on_alert: self.blink_tray_on_alert,
-            mention_nicknames: self.mention_nicknames.clone(),
+            mention_nicknames,
             mention_nicknames_by_character,
             sound_enabled: self.sound_enabled,
             music_enabled: self.music_enabled,
@@ -4631,10 +4608,8 @@ impl FurcadiaApp {
                             }
                         } else {
                             if notify_mention {
-                                let nicknames = nicknames_snapshot
-                                    .get(&shortname_key(&sess.char_name))
-                                    .map(String::as_str)
-                                    .unwrap_or_default();
+                                let nicknames =
+                                    mention_nicknames_for(&nicknames_snapshot, &sess.char_name);
                                 if let Some(matched) =
                                     find_chat_mention(&plain, &sess.char_name, nicknames)
                                 {
@@ -7898,11 +7873,8 @@ impl FurcadiaApp {
                     let me = self.active_character_name();
                     let mut flashed = false;
                     if self.notify_mention {
-                        let nicknames = self
-                            .mention_nicknames_by_character
-                            .get(&shortname_key(&me))
-                            .map(String::as_str)
-                            .unwrap_or_default();
+                        let nicknames =
+                            mention_nicknames_for(&self.mention_nicknames_by_character, &me);
                         if let Some(matched) =
                             find_chat_mention(&plain, &me, nicknames)
                         {
@@ -8496,30 +8468,17 @@ fn is_self_or_system_chat_line(plain: &str, char_name: &str) -> bool {
     false
 }
 
-/// Saves the nickname edit buffer under the character it belongs to, then loads the
-/// buffer for `character_name`. Each character keeps its own list, including
-/// characters that are in the background.
-fn sync_mention_nicknames_for_character(
-    by_character: &mut std::collections::BTreeMap<String, String>,
-    editing_key: &mut String,
-    buffer: &mut String,
+/// Returns the Main Chat nickname list saved for `character_name`, or an empty
+/// string when that character has none. Names use the same normalization as the
+/// config file, so case, spaces and punctuation do not matter.
+fn mention_nicknames_for<'a>(
+    by_character: &'a std::collections::BTreeMap<String, String>,
     character_name: &str,
-) {
-    let active_key = shortname_key(character_name);
-    if active_key.is_empty() {
-        return;
-    }
-    if !editing_key.is_empty() {
-        by_character.insert(editing_key.clone(), buffer.clone());
-    }
-    if active_key != *editing_key {
-        *buffer = by_character
-            .get(&active_key)
-            .cloned()
-            .unwrap_or_default();
-        *editing_key = active_key.clone();
-    }
-    by_character.insert(active_key, buffer.clone());
+) -> &'a str {
+    by_character
+        .get(&shortname_key(character_name))
+        .map(String::as_str)
+        .unwrap_or_default()
 }
 
 /// Checks whether a Main Chat line mentions `char_name` or any nickname in `nicknames_raw`,
@@ -8913,9 +8872,7 @@ impl eframe::App for FurcadiaApp {
         }
 
         self.handle_net_events(ctx);
-        self.sync_active_character_mention_nicknames();
         self.poll_bg_sessions();
-        self.sync_active_character_mention_nicknames();
         self.flush_taskbar_flash(ctx);
 
         if self.is_connected {
@@ -9810,8 +9767,7 @@ impl FurcadiaApp {
                     RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
                         .size(12.0)
                         .color(Color32::LIGHT_GRAY),
-                )
-                .on_hover_text("Native Client version");
+                );
             });
         });
         ui.add_space(4.0);
@@ -10284,10 +10240,6 @@ impl FurcadiaApp {
             if ui.checkbox(&mut self.notify_whisper, "Alert on incoming whispers").changed() { self.save_config(); }
             if ui.checkbox(&mut self.notify_pounce, "Alert when Pounce friend comes online").changed() { self.save_config(); }
             if ui.checkbox(&mut self.notify_disconnect, "Alert when disconnected (in tray / minimized)").changed() { self.save_config(); }
-            // Refresh before drawing so a character tab switch made earlier in this
-            // frame (for example from the sidebar while Settings is open) shows and
-            // edits the list of the character that is active now.
-            self.sync_active_character_mention_nicknames();
             if ui
                 .checkbox(
                     &mut self.notify_mention,
@@ -10299,19 +10251,24 @@ impl FurcadiaApp {
             }
             ui.add_enabled_ui(self.notify_mention, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(format!(
-                        "Nicknames for {}:",
-                        self.active_character_name()
-                    ));
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut self.mention_nicknames)
-                                .hint_text("Aur, Bear")
-                                .desired_width(200.0),
-                        )
-                        .changed()
+                    let active_name = self.active_character_name();
+                    ui.label(format!("Nicknames for {active_name}:"));
+                    let key = shortname_key(&active_name);
+                    let edited;
                     {
-                        self.sync_active_character_mention_nicknames();
+                        let nicknames = self
+                            .mention_nicknames_by_character
+                            .entry(key)
+                            .or_default();
+                        edited = ui
+                            .add(
+                                egui::TextEdit::singleline(nicknames)
+                                    .hint_text("Aur, Bear")
+                                    .desired_width(200.0),
+                            )
+                            .changed();
+                    }
+                    if edited {
                         self.save_config();
                     }
                 });
@@ -12003,7 +11960,11 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                     let mention_hover = format!(
                         "Toggle Main Chat mention alerts (watching {} and its nicknames: {}). Nicknames are per character in Settings.",
                         self.active_character_name(),
-                        self.mention_nicknames.trim()
+                        mention_nicknames_for(
+                            &self.mention_nicknames_by_character,
+                            &self.active_character_name()
+                        )
+                        .trim()
                     );
                     if ui.add(mention_btn).on_hover_text(mention_hover).clicked() {
                         self.notify_mention = !self.notify_mention;
@@ -22315,91 +22276,43 @@ mod tests {
     }
 
     #[test]
-    fn mention_nicknames_stay_separate_per_character_and_follow_tab_switches() {
-        let mut by_character = std::collections::BTreeMap::new();
-        let mut editing_key = shortname_key("Aureus K'Tharr");
-        let mut buffer = String::new();
-
-        // Active character A starts with an empty list, then gets nicknames.
-        sync_mention_nicknames_for_character(
-            &mut by_character,
-            &mut editing_key,
-            &mut buffer,
-            "Aureus K'Tharr",
-        );
-        assert_eq!(buffer, "");
-        buffer = "Aur, Bear".to_owned();
-        sync_mention_nicknames_for_character(
-            &mut by_character,
-            &mut editing_key,
-            &mut buffer,
-            "Aureus K'Tharr",
-        );
-        assert_eq!(by_character.get("aureusktharr").map(String::as_str), Some("Aur, Bear"));
-
-        // Switch to background character B: the field changes to B's own (empty) list.
-        sync_mention_nicknames_for_character(
-            &mut by_character,
-            &mut editing_key,
-            &mut buffer,
-            "Amala Devi",
-        );
-        assert_eq!(editing_key, "amaladevi");
-        assert_eq!(buffer, "");
-        assert_eq!(by_character.get("aureusktharr").map(String::as_str), Some("Aur, Bear"));
-
-        // Edit B from Settings, then switch back to A.
-        buffer = "Amy".to_owned();
-        sync_mention_nicknames_for_character(
-            &mut by_character,
-            &mut editing_key,
-            &mut buffer,
-            "Amala Devi",
-        );
-        assert_eq!(by_character.get("amaladevi").map(String::as_str), Some("Amy"));
-        sync_mention_nicknames_for_character(
-            &mut by_character,
-            &mut editing_key,
-            &mut buffer,
-            "Aureus K'Tharr",
-        );
-        assert_eq!(buffer, "Aur, Bear");
-
-        // The character name is also watched, so both characters still alert on their own name.
-        sync_mention_nicknames_for_character(
-            &mut by_character,
-            &mut editing_key,
-            &mut buffer,
-            "Amala Devi",
-        );
-        assert_eq!(buffer, "Amy");
-    }
-
-    #[test]
-    fn mention_alerts_use_the_active_characters_own_list() {
+    fn mention_nicknames_are_read_per_character() {
         let by_character = std::collections::BTreeMap::from([
             ("aureusktharr".to_owned(), "Aur, Bear".to_owned()),
             ("amaladevi".to_owned(), "Amy".to_owned()),
         ]);
-        let list_for = |name: &str| -> &str {
-            by_character
-                .get(&shortname_key(name))
-                .map(String::as_str)
-                .unwrap_or_default()
-        };
+        // Header reads the active character's own list; other characters keep theirs.
+        assert_eq!(
+            mention_nicknames_for(&by_character, "Aureus K'Tharr"),
+            "Aur, Bear"
+        );
+        assert_eq!(mention_nicknames_for(&by_character, "Amala Devi"), "Amy");
+        assert_eq!(mention_nicknames_for(&by_character, "Someone Else"), "");
+
         let line = "Myuel: hey Aur, look at this!";
         assert_eq!(
-            find_chat_mention(line, "Aureus K'Tharr", list_for("Aureus K'Tharr")),
+            find_chat_mention(
+                line,
+                "Aureus K'Tharr",
+                mention_nicknames_for(&by_character, "Aureus K'Tharr")
+            ),
             Some("Aur")
         );
-        assert_eq!(find_chat_mention(line, "Amala Devi", list_for("Amala Devi")), None);
         assert_eq!(
-            find_chat_mention("Myuel: Amy, hi!", "Amala Devi", list_for("Amala Devi")),
-            Some("Amy")
+            find_chat_mention(
+                line,
+                "Amala Devi",
+                mention_nicknames_for(&by_character, "Amala Devi")
+            ),
+            None
         );
         assert_eq!(
-            find_chat_mention("Myuel: Amy, hi!", "Aureus K'Tharr", list_for("Aureus K'Tharr")),
-            None
+            find_chat_mention(
+                "Myuel: Amy, hi!",
+                "Amala Devi",
+                mention_nicknames_for(&by_character, "Amala Devi")
+            ),
+            Some("Amy")
         );
     }
 
