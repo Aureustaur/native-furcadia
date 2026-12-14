@@ -2,7 +2,7 @@
 ; Produces a single, trim Windows installer (.exe) with Start Menu integration.
 
 #define MyAppName "Furcadia Native Client"
-#define MyAppVersion "3.3.0"
+#define MyAppVersion "3.4.0"
 #define MyAppPublisher "Bear Built"
 #define MyAppURL "https://github.com/Aureustaur/native-furcadia"
 #define MyAppExeName "furc-gui.exe"

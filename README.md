@@ -6,7 +6,7 @@
 
   **A fast, standalone native desktop client for exploring Furcadia dreams, trading, roleplaying, and keeping up with the people you know — on Linux, Windows, and macOS, with no Wine required.**
 
-  [![Version: v3.3.0](https://img.shields.io/badge/Version-v3.3.0-success.svg)](https://github.com/Aureustaur/native-furcadia/releases)
+  [![Version: v3.4.0](https://img.shields.io/badge/Version-v3.4.0-success.svg)](https://github.com/Aureustaur/native-furcadia/releases)
   [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0-blue.svg)](LICENSE)
   [![Platform: Linux | Windows | macOS](https://img.shields.io/badge/Platform-Linux_%7C_Windows_%7C_macOS-orange.svg)](#get-the-client)
   [![Stack: Rust | egui](https://img.shields.io/badge/Stack-Rust_%7C_egui-red.svg)](#why-native-furcadia)
@@ -255,6 +255,8 @@ Local configuration is stored at `~/.config/furcadia-native/config.ini` on Linux
 - Because Furcadia's game server uses a legacy/expired TLS certificate, the client displays a clear connection notice in both the GUI and CLI when certificate verification is bypassed for game-server compatibility.
 
 ## Project status
+
+Release 3.4.0 moves the whole tab row to the very top of the window, like a browser. The window keeps no desktop title bar, so the account tabs and the character tabs share one strip, and the client draws its own minimise, maximise and close buttons on the right of it. The character tabs sit beside the account tabs when the window has room and move to the lines below when it does not, each with its own `x`. The client also keeps several Furcadia accounts now, one tab each, and two client windows no longer overwrite each other's saved accounts. A new setting, **Use the desktop title bar**, gives a normal framed window back for desktops where the borderless one cannot be dragged or resized.
 
 Release 3.3.0 brings back the per-character Main Chat mention nicknames. **Settings → Notifications, Popups & Taskbar Flash** gains a **Nicknames for <character>** field that watches Main Chat for the character name and any comma-separated nicknames; each character keeps its own list, and background character tabs alert on theirs. Nickname text is saved when you leave the field, close Settings, hide to tray, or quit instead of on every keystroke, so a cloud sync folder is not written twice per typed character, and opening Settings no longer adds empty nickname lines to `config.ini`. The Settings header now shows the client version at the top right and wraps the heading so the label stays visible in a narrow window or with a large font.
 

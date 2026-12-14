@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.0] - 2026-12-14
+
 ### Fixed
 
 - The arrow keys walk whenever no text field has focus. Before this, the left and right arrows only walked while the chat box was empty, so a half-typed message stopped you walking north-west and south-east. The arrows and Home, Page Up, End and Page Down also walk with Alt held now.
@@ -28,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Cargo dependencies were updated to their newest compatible versions with `cargo update`.
 - `config.ini` stores accounts as `account.email=`, `account.password=`, `account.character=`, `account.remember_password=` and `account.auto_login=`, plus `active_account=`. An existing single-login `config.ini` upgrades to a one-account list on first start.
 - "Remember my email address" is now a choice for each account, and it is on by default. With it off, that account is not written to `config.ini` at all, so its email and password stay in memory until the client closes. A saved account keeps its email because the email names its tab; only the password follows "Remember password".
 - The account tabs moved out of the side panel and out of the top of the login and character screens into the window strip, so they look the same on every screen. In the game view, clicking the account that owns a live character still switches to that character.
