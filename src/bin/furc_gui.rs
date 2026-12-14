@@ -5232,12 +5232,11 @@ impl FurcadiaApp {
         "\u{2026}".to_owned()
     }
 
-    /// The character tabs: one per logged-in character, with the live one in its place in
-    /// the row. Each tab keeps its own close button, and a tab that does not fit the rest of
-    /// its row moves down with that button. Used by the top strip, next to the account tabs.
-    fn render_character_tabs(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, row_w: f32) {
+    /// What each character tab shows, the font it uses and how wide the tab plus its close
+    /// button is. The live character keeps its place in the row.
+    fn character_tab_items(&self, ui: &mut egui::Ui, row_w: f32) -> Vec<CharTabItem> {
         if self.bg_sessions.is_empty() {
-            return;
+            return Vec::new();
         }
         let total_tabs = self.bg_sessions.len() + 1;
         let active_pos = self.active_char_tab_pos.min(self.bg_sessions.len());
@@ -5250,23 +5249,10 @@ impl FurcadiaApp {
         let char_tab_sz = ((self.font_size as f32) - 1.0).clamp(11.0, 18.0).round();
         let regular = FontId::new(char_tab_sz, self.ui_font_family(false));
         let bold = FontId::new(char_tab_sz, self.ui_font_family(true));
-        let pad = Vec2::new(4.0, 3.0);
         let colors = self.colors;
-
-        // What each tab says, the font it uses and how wide the tab plus its close button
-        // is. The rows are packed here, from these widths, so a pair never leaves its row.
-        struct TabItem {
-            vis: usize,
-            bg_idx: Option<usize>,
-            label: String,
-            font: FontId,
-            text: Color32,
-            fill: Color32,
-            width: f32,
-        }
-        let mut items: Vec<TabItem> = Vec::with_capacity(total_tabs);
+        let mut items = Vec::with_capacity(total_tabs);
         ui.scope(|ui| {
-            ui.spacing_mut().button_padding = pad;
+            ui.spacing_mut().button_padding = Vec2::new(4.0, 3.0);
             for vis in 0..total_tabs {
                 let bg_idx = bg_index_at(vis, active_pos);
                 let (label, unread) = match bg_idx {
@@ -5290,7 +5276,7 @@ impl FurcadiaApp {
                 };
                 let label = Self::fit_character_tab_label(ui, &label, &font, row_w);
                 let width = Self::tab_pair_width(ui, &label, &font);
-                items.push(TabItem {
+                items.push(CharTabItem {
                     vis,
                     bg_idx,
                     label,
@@ -5301,12 +5287,20 @@ impl FurcadiaApp {
                 });
             }
         });
+        items
+    }
 
-        // Pack the tabs into rows that fit `row_w`. Each row is a whole line of its own, so a
-        // tab and its close button never leave the strip.
-        let spacing = ui.spacing().item_spacing.x;
+    /// Packs the tabs into lines that fit `row_w`. `first_used` is the width the account
+    /// tabs already took on the first line, so that line only holds what is left of it. A
+    /// tab and its close button always stay together.
+    fn character_tab_rows(
+        items: &[CharTabItem],
+        row_w: f32,
+        first_used: f32,
+        spacing: f32,
+    ) -> Vec<Vec<usize>> {
         let mut rows: Vec<Vec<usize>> = Vec::new();
-        let mut used = 0.0_f32;
+        let mut used = first_used;
         for (i, item) in items.iter().enumerate() {
             if rows.is_empty() || (used > 0.0 && used + item.width > row_w) {
                 rows.push(Vec::new());
@@ -5315,68 +5309,76 @@ impl FurcadiaApp {
             rows.last_mut().expect("a row to push to").push(i);
             used += item.width + spacing;
         }
+        rows
+    }
 
-        let mut switch_to: Option<usize> = None;
-        let mut close_bg: Option<usize> = None;
-        let mut close_active = false;
-        let mut tab_rects: Vec<(usize, Rect)> = Vec::with_capacity(total_tabs);
-        for row in rows {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().button_padding = pad;
-                for &i in &row {
-                    let TabItem {
-                        vis,
-                        bg_idx,
-                        label,
-                        font,
-                        text,
-                        fill,
-                        width,
-                    } = &items[i];
-                    let pair_w = *width;
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(pair_w, ui.spacing().interact_size.y),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            let resp = ui.add(
-                                egui::Button::new(
-                                    RichText::new(label).font(font.clone()).color(*text),
-                                )
+    /// Draws one line of character tabs, on the current line or on a line of its own.
+    fn draw_character_tab_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        items: &[CharTabItem],
+        row: &[usize],
+        state: &mut CharTabState,
+    ) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().button_padding = Vec2::new(4.0, 3.0);
+            for &i in row {
+                let CharTabItem {
+                    vis,
+                    bg_idx,
+                    label,
+                    font,
+                    text,
+                    fill,
+                    width,
+                } = &items[i];
+                let pair_w = *width;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(pair_w, ui.spacing().interact_size.y),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        let resp = ui.add(
+                            egui::Button::new(RichText::new(label).font(font.clone()).color(*text))
                                 .fill(*fill)
                                 .rounding(4.0)
                                 .sense(Sense::click_and_drag()),
-                            );
-                            if resp.drag_started() {
-                                self.dragging_char_tab = Some(*vis);
-                            } else if resp.clicked() {
-                                switch_to = *bg_idx;
+                        );
+                        if resp.drag_started() {
+                            self.dragging_char_tab = Some(*vis);
+                        } else if resp.clicked() {
+                            state.switch_to = *bg_idx;
+                        }
+                        state.rects.push((*vis, resp.rect));
+                        if ui
+                            .add_sized(
+                                Self::char_tab_close_size(ui),
+                                egui::Button::new("\u{00d7}"),
+                            )
+                            .on_hover_text("Disconnect & close this character tab")
+                            .clicked()
+                        {
+                            match bg_idx {
+                                Some(idx) => state.close_bg = Some(*idx),
+                                None => state.close_active = true,
                             }
-                            tab_rects.push((*vis, resp.rect));
-                            if ui
-                                .add_sized(
-                                    Self::char_tab_close_size(ui),
-                                    egui::Button::new("\u{00d7}"),
-                                )
-                                .on_hover_text("Disconnect & close this character tab")
-                                .clicked()
-                            {
-                                match bg_idx {
-                                    Some(idx) => close_bg = Some(*idx),
-                                    None => close_active = true,
-                                }
-                            }
-                        },
-                    );
-                }
-            });
-        }
+                        }
+                    },
+                );
+            }
+        });
+    }
 
+    /// Moves a dragged tab, then applies the close or switch click collected while the
+    /// lines were drawn.
+    fn finish_character_tabs(&mut self, ui: &egui::Ui, ctx: &egui::Context, state: CharTabState) {
+        let active_pos = self.active_char_tab_pos.min(self.bg_sessions.len());
         if !ui.input(|i| i.pointer.any_down()) {
             self.dragging_char_tab = None;
         } else if let (Some(from_vis), Some(pos)) =
             (self.dragging_char_tab, ui.input(|i| i.pointer.interact_pos()))
         {
-            if let Some(&(to_vis, _)) = tab_rects
+            if let Some(&(to_vis, _)) = state
+                .rects
                 .iter()
                 .find(|(v, r)| *v != from_vis && r.contains(pos))
             {
@@ -5385,9 +5387,9 @@ impl FurcadiaApp {
             }
         }
 
-        if close_active {
+        if state.close_active {
             self.close_active_character_tab(ctx);
-        } else if let Some(idx) = close_bg {
+        } else if let Some(idx) = state.close_bg {
             let sess = self.bg_sessions.remove(idx);
             let _ = sess.to_net.send(UiToNet::Disconnect);
             let removed_vis = if idx < active_pos { idx } else { idx + 1 };
@@ -5395,7 +5397,7 @@ impl FurcadiaApp {
                 self.active_char_tab_pos = self.active_char_tab_pos.saturating_sub(1);
             }
             self.active_char_tab_pos = self.active_char_tab_pos.min(self.bg_sessions.len());
-        } else if let Some(idx) = switch_to {
+        } else if let Some(idx) = state.switch_to {
             self.switch_to_bg_session(idx, ctx);
         }
     }
@@ -5494,9 +5496,19 @@ impl FurcadiaApp {
                     3.0 * 22.0 + 2.0 * 4.0
                 };
                 let row_h = ui.spacing().interact_size.y.max(18.0);
+                // The tabs share the strip with the window buttons on its right.
+                let tabs_w = (bar_w - buttons_w - spacing).max(60.0);
+                let in_game = self.screen == AppScreen::InGame && !self.bg_sessions.is_empty();
+                let items = if in_game {
+                    self.character_tab_items(ui, tabs_w)
+                } else {
+                    Vec::new()
+                };
+                let mut state = CharTabState::default();
+                let mut lower_rows: Vec<Vec<usize>> = Vec::new();
                 ui.vertical(|ui| {
-                    // Line one: the account tabs, and the window buttons on the right.
-                    let tabs_w = (bar_w - buttons_w - spacing).max(60.0);
+                    // Line one: the account tabs, the character tabs that still fit next to
+                    // them, and the window buttons on the right.
                     ui.horizontal(|ui| {
                         let tab_row = ui.allocate_ui_with_layout(
                             Vec2::new(tabs_w, row_h),
@@ -5504,6 +5516,28 @@ impl FurcadiaApp {
                             |ui| {
                                 if let Some(action) = self.render_account_tabs(ui) {
                                     self.apply_account_tab_action(action, ctx);
+                                }
+                                // The account row is drawn, so its real width is known: the
+                                // character tabs get only what is left of this line. Their
+                                // rows go below the account row when that is too little.
+                                let used = (ui.cursor().min.x - ui.max_rect().left()).max(0.0);
+                                let rows =
+                                    Self::character_tab_rows(&items, tabs_w, used, spacing);
+                                match rows.split_first() {
+                                    Some((first_row, rest))
+                                        if used + items[first_row[0]].width <= tabs_w =>
+                                    {
+                                        ui.separator();
+                                        self.draw_character_tab_row(
+                                            ui,
+                                            &items,
+                                            first_row,
+                                            &mut state,
+                                        );
+                                        lower_rows.extend_from_slice(rest);
+                                    }
+                                    Some(_) => lower_rows.extend_from_slice(&rows),
+                                    None => {}
                                 }
                             },
                         );
@@ -5515,12 +5549,14 @@ impl FurcadiaApp {
                             );
                         }
                     });
-                    // Lines below: the character tabs, side by side under the account tabs.
-                    if self.screen == AppScreen::InGame && !self.bg_sessions.is_empty() {
-                        ui.separator();
-                        self.render_character_tabs(ui, ctx, bar_w);
+                    // Lines below, for the tabs the window had no room for.
+                    for row in &lower_rows {
+                        self.draw_character_tab_row(ui, &items, row, &mut state);
                     }
                 });
+                if !items.is_empty() {
+                    self.finish_character_tabs(ui, ctx, state);
+                }
             });
     }
 
@@ -22064,6 +22100,27 @@ enum WindowMark {
     Maximize,
     Restore,
     Close,
+}
+
+/// What a character tab says, the font it uses and how wide the tab and its close button
+/// are. The top strip packs the tabs into lines from these widths before it draws them.
+struct CharTabItem {
+    vis: usize,
+    bg_idx: Option<usize>,
+    label: String,
+    font: FontId,
+    text: Color32,
+    fill: Color32,
+    width: f32,
+}
+
+/// Clicks and tab positions collected while the character tab lines are drawn.
+#[derive(Default)]
+struct CharTabState {
+    switch_to: Option<usize>,
+    close_bg: Option<usize>,
+    close_active: bool,
+    rects: Vec<(usize, Rect)>,
 }
 
 /// What clicking an account tab does.
