@@ -13994,7 +13994,7 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                     for (cat, items) in [
                         (
                             "Movement & Posture",
-                            "Arrows / Num 1,3,7,9: Move  |  Shift+Left/Right or < / >: Rotate\nCtrl+L / `liedown / `sit / `stand: Posture  |  F2 / Ctrl+G / `get: Pick up/Drop\nF3 / Ctrl+U: Use held item  |  Tab: Toggle avatar names",
+                            "Arrows / Alt+Arrows / Num 1,3,7,9: Move  |  Shift+Left/Right or < / >: Rotate\nCtrl+L / `liedown / `sit / `stand: Posture  |  F2 / Ctrl+G / `get: Pick up/Drop\nF3 / Ctrl+U: Use held item  |  Tab: Toggle avatar names",
                         ),
                         (
                             "Chat & Formatting",
@@ -14112,8 +14112,6 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
         let mut recall_mode: u8 = 0; // 1=sent, 2=wh_target, 3=wh_recv
         let mut move_dir: Option<u8> = None;
         let wants_text = ctx.wants_keyboard_input();
-        let single_line_input = !self.chat_input.contains('\n');
-        let empty_input = self.chat_input.is_empty();
 
         ctx.input_mut(|i| {
             let ctrl = i.modifiers.ctrl || i.modifiers.command;
@@ -14210,23 +14208,29 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
             // Let the focused text editor handle arrows for caret navigation. The chat input
             // is also a TextEdit, so this intentionally avoids sending movement while typing
             // in chat or whisper fields.
-            if self.is_connected && move_dir.is_none() && !wants_text {
-                if !shift && i.consume_key(egui::Modifiers::NONE, egui::Key::Home) {
-                    move_dir = Some(7);
-                } else if !shift && i.consume_key(egui::Modifiers::NONE, egui::Key::PageUp) {
-                    move_dir = Some(9);
-                } else if !shift && i.consume_key(egui::Modifiers::NONE, egui::Key::End) {
-                    move_dir = Some(1);
-                } else if !shift && i.consume_key(egui::Modifiers::NONE, egui::Key::PageDown) {
-                    move_dir = Some(3);
-                } else if !shift && !ctrl && single_line_input && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
-                    move_dir = Some(9);
-                } else if !shift && !ctrl && single_line_input && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
-                    move_dir = Some(1);
-                } else if !shift && !ctrl && empty_input && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
-                    move_dir = Some(7);
-                } else if !shift && !ctrl && empty_input && i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
-                    move_dir = Some(3);
+            // Only a focused text field takes the movement keys. Elsewhere they always
+            // walk, whatever the chat box holds, and they also work with Alt held.
+            if self.is_connected && move_dir.is_none() && !wants_text && !shift && !ctrl {
+                for key in [
+                    egui::Key::Home,
+                    egui::Key::PageUp,
+                    egui::Key::End,
+                    egui::Key::PageDown,
+                    egui::Key::ArrowUp,
+                    egui::Key::ArrowDown,
+                    egui::Key::ArrowLeft,
+                    egui::Key::ArrowRight,
+                ] {
+                    let dir = match movement_dir_for_key(key) {
+                        Some(dir) => dir,
+                        None => continue,
+                    };
+                    if i.consume_key(egui::Modifiers::NONE, key)
+                        || i.consume_key(egui::Modifiers::ALT, key)
+                    {
+                        move_dir = Some(dir);
+                        break;
+                    }
                 }
             }
         });
@@ -22123,6 +22127,19 @@ struct CharTabState {
     rects: Vec<(usize, Rect)>,
 }
 
+/// The direction a movement key sends, following Furcadia's own table: `m 1`, the down
+/// arrow and End go south-west; `m 7`, the left arrow and Home north-west; `m 3`, the right
+/// arrow and Page Down south-east; `m 9`, the up arrow and Page Up north-east.
+fn movement_dir_for_key(key: egui::Key) -> Option<u8> {
+    match key {
+        egui::Key::Home | egui::Key::ArrowLeft => Some(7),
+        egui::Key::PageUp | egui::Key::ArrowUp => Some(9),
+        egui::Key::End | egui::Key::ArrowDown => Some(1),
+        egui::Key::PageDown | egui::Key::ArrowRight => Some(3),
+        _ => None,
+    }
+}
+
 /// What clicking an account tab does.
 #[derive(Debug, PartialEq, Eq)]
 enum AccountTabStep {
@@ -22265,6 +22282,21 @@ fn format_close_all_button_label(names: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn movement_keys_follow_the_furcadia_table() {
+        assert_eq!(movement_dir_for_key(egui::Key::ArrowDown), Some(1));
+        assert_eq!(movement_dir_for_key(egui::Key::End), Some(1));
+        assert_eq!(movement_dir_for_key(egui::Key::ArrowLeft), Some(7));
+        assert_eq!(movement_dir_for_key(egui::Key::Home), Some(7));
+        assert_eq!(movement_dir_for_key(egui::Key::ArrowRight), Some(3));
+        assert_eq!(movement_dir_for_key(egui::Key::PageDown), Some(3));
+        assert_eq!(movement_dir_for_key(egui::Key::ArrowUp), Some(9));
+        assert_eq!(movement_dir_for_key(egui::Key::PageUp), Some(9));
+        // Keys with no direction stay free for the rest of the client.
+        assert_eq!(movement_dir_for_key(egui::Key::W), None);
+        assert_eq!(movement_dir_for_key(egui::Key::F1), None);
+    }
 
     #[test]
     fn default_asset_installer_selects_only_runtime_asset_folders() {

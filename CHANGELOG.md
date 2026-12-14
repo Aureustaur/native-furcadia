@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The arrow keys walk whenever no text field has focus. Before this, the left and right arrows only walked while the chat box was empty, so a half-typed message stopped you walking north-west and south-east. The arrows and Home, Page Up, End and Page Down also walk with Alt held now.
 - A character tab that does not fit the rest of its row now drops to the next row with its `x`, instead of running past the panel edge where the `x` was cut off and could not be clicked. A name too long for one row is shortened with `...`, and the account name is kept, so a narrow window still shows whose tab it is.
 - A character tab that goes to the background keeps the account it was opened on. Before this, it took the name of the account you switched to, so the tab showed the wrong account.
 - The small `x` that closes a character tab stays next to its tab. Before this, a narrow window could push the `x` to the next line, away from the tab it closes.
