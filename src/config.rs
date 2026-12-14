@@ -91,6 +91,19 @@ impl Default for SavedAccount {
     }
 }
 
+impl SavedAccount {
+    /// True when the user typed an email here, so the entry is a real account and not the
+    /// empty slot that "+ Account" opens.
+    pub fn has_email(&self) -> bool {
+        !self.email.trim().is_empty()
+    }
+
+    /// True when this account is written to `config.ini`.
+    pub fn reaches_file(&self) -> bool {
+        self.remember_email && self.has_email()
+    }
+}
+
 /// Persisted login, logging, notification, font, tray, and Pounce preferences.
 ///
 /// The top-level `email`, `password`, `character`, `remember_password` and `auto_login`
