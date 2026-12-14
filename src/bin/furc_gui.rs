@@ -3371,10 +3371,13 @@ impl FurcadiaApp {
             account.character = character.clone();
         }
         // An account the user chose not to remember never reaches the file, so the saved
-        // list and the active index are both counted on the remembered accounts only.
+        // list and the active index are both counted on the remembered accounts only. A
+        // blank slot the user never typed an email in is not an account either, so it stays
+        // out of the file. Otherwise every "+ Account" would leave a "New account" tab
+        // behind at the next start.
         let mut saved_accounts: Vec<SavedAccount> = accounts
             .iter()
-            .filter(|account| account.remember_email)
+            .filter(|account| account.remember_email && !account.email.trim().is_empty())
             .cloned()
             .collect();
         let saved_account = saved_active_index(&accounts, active_account);
@@ -5729,6 +5732,11 @@ impl FurcadiaApp {
             ui.spacing_mut().button_padding = Vec2::new(4.0, Self::STRIP_TAB_PADDING_Y);
             for (idx, account) in self.accounts.iter().enumerate() {
                 let selected = idx == self.active_account_idx;
+                // A slot the user never typed an email in is not an account yet, so it gets
+                // no tab. The one being filled in stays, so "+ Account" still shows.
+                if account.email.trim().is_empty() && !selected {
+                    continue;
+                }
                 let hover = if account.email.trim().is_empty() {
                     "Enter the email address for this account".to_owned()
                 } else if !account.remember_email {
@@ -22259,8 +22267,8 @@ fn tabs_span_accounts(current: &str, tab_accounts: &[String]) -> bool {
 }
 
 /// Index of the account to open with at the next start, counted over the accounts that reach
-/// the file. An account the user chose not to remember is not one of them, so it cannot
-/// shift the choice: the first saved account is used instead.
+/// the file. An account the user chose not to remember, and a blank slot with no email, are
+/// not among them, so they cannot shift the choice: the first saved account is used instead.
 fn saved_active_index(accounts: &[SavedAccount], selected: usize) -> usize {
     if accounts.is_empty() {
         return 0;
@@ -22268,7 +22276,7 @@ fn saved_active_index(accounts: &[SavedAccount], selected: usize) -> usize {
     let selected = selected.min(accounts.len() - 1);
     let mut saved = 0;
     for (idx, account) in accounts.iter().enumerate() {
-        if !account.remember_email {
+        if !account.remember_email || account.email.trim().is_empty() {
             continue;
         }
         if idx == selected {
