@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The minimise, maximise and close buttons stay at the right edge of the top strip. Before this, the tab block took only the width of its tabs, so the buttons sat next to the tabs, near the left side.
+
 ## [3.4.0] - 2026-12-14
 
 ### Fixed

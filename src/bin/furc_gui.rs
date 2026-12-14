@@ -5551,6 +5551,11 @@ impl FurcadiaApp {
                             },
                         );
                         if !self.window_frame_at_start {
+                            // The tab block above used only the width of its tabs, so the
+                            // rest of the strip is added here to push the buttons to the
+                            // right edge of the window.
+                            let used_w = tab_row.response.rect.width();
+                            ui.add_space((tabs_w - used_w).max(0.0));
                             ui.allocate_ui_with_layout(
                                 Vec2::new(buttons_w, tab_row.response.rect.height().max(row_h)),
                                 egui::Layout::right_to_left(egui::Align::Min),
