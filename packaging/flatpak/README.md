@@ -36,3 +36,7 @@ After changing Cargo.lock, regenerate cargo-sources.json with the official
 flatpak-cargo-generator.py from flatpak/flatpak-builder-tools/cargo. Commit the
 generated file with the lock file change so Flathub builds stay offline and
 reproducible.
+
+The `Release checks` workflow runs `scripts/check_release_consistency.py` on every
+commit and pull request. It fails when the list does not match `Cargo.lock`, so a
+dependency update that forgets the regeneration cannot land silently.

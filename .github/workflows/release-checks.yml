@@ -1,0 +1,17 @@
+name: Release checks
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  consistency:
+    name: Version and Flatpak crate list
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Cargo.lock, cargo-sources.json and the tag
+        run: python3 scripts/check_release_consistency.py

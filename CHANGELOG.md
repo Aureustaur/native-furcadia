@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The minimise, maximise and close buttons stay at the right edge of the top strip. Before this, the tab block took only the width of its tabs, so the buttons sat next to the tabs, near the left side.
 
+### Added
+
+- A CI check, `scripts/check_release_consistency.py`, fails when `packaging/flatpak/cargo-sources.json` no longer matches `Cargo.lock`, or when a release tag does not match the version in `Cargo.toml`. The release workflow runs it before it builds any package.
+
 ## [3.4.0] - 2026-12-14
 
 ### Fixed
