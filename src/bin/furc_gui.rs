@@ -5161,6 +5161,10 @@ impl FurcadiaApp {
     /// past the panel edge instead of wrapping.
     const TAB_PAIR_MARGIN: f32 = 8.0;
 
+    /// Padding above and below the text of a tab in the top strip. The account tabs and the
+    /// character tabs share it, so the two kinds of tab are the same height.
+    const STRIP_TAB_PADDING_Y: f32 = 3.0;
+
     /// Width of one tab plus its close button, so the two can be laid out as a single item
     /// and a wrapped tab strip cannot move the close button away from its tab. It counts
     /// the real text width and the real padding, so two short tabs still share a row when
@@ -5232,6 +5236,18 @@ impl FurcadiaApp {
         "\u{2026}".to_owned()
     }
 
+    /// Font size shared by the account tabs and the character tabs. Both use it, so every
+    /// tab in the top strip has the same height and the tabs line up on one line.
+    fn strip_tab_font_size(&self) -> f32 {
+        ((self.font_size as f32) - 1.0).clamp(11.0, 18.0).round()
+    }
+
+    /// Height of one tab in the top strip: the text line plus the padding every tab uses.
+    fn strip_tab_height(&self, ui: &egui::Ui) -> f32 {
+        let font = FontId::new(self.strip_tab_font_size(), self.ui_font_family(false));
+        ui.fonts(|f| f.row_height(&font)) + 2.0 * Self::STRIP_TAB_PADDING_Y
+    }
+
     /// What each character tab shows, the font it uses and how wide the tab plus its close
     /// button is. The live character keeps its place in the row.
     fn character_tab_items(&self, ui: &mut egui::Ui, row_w: f32) -> Vec<CharTabItem> {
@@ -5246,13 +5262,13 @@ impl FurcadiaApp {
             &self.session_account_email,
             show_account,
         );
-        let char_tab_sz = ((self.font_size as f32) - 1.0).clamp(11.0, 18.0).round();
+        let char_tab_sz = self.strip_tab_font_size();
         let regular = FontId::new(char_tab_sz, self.ui_font_family(false));
         let bold = FontId::new(char_tab_sz, self.ui_font_family(true));
         let colors = self.colors;
         let mut items = Vec::with_capacity(total_tabs);
         ui.scope(|ui| {
-            ui.spacing_mut().button_padding = Vec2::new(4.0, 3.0);
+            ui.spacing_mut().button_padding = Vec2::new(4.0, Self::STRIP_TAB_PADDING_Y);
             for vis in 0..total_tabs {
                 let bg_idx = bg_index_at(vis, active_pos);
                 let (label, unread) = match bg_idx {
@@ -5325,7 +5341,7 @@ impl FurcadiaApp {
         taps: &mut CharTabTaps,
     ) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().button_padding = Vec2::new(4.0, 3.0);
+            ui.spacing_mut().button_padding = Vec2::new(4.0, Self::STRIP_TAB_PADDING_Y);
             for &i in row {
                 let CharTabItem {
                     vis,
@@ -5501,7 +5517,13 @@ impl FurcadiaApp {
                 } else {
                     3.0 * 22.0 + 2.0 * 4.0
                 };
-                let row_h = ui.spacing().interact_size.y.max(18.0);
+                // Tall enough for a tab, so the tabs are not cut off at the bottom.
+                let row_h = ui
+                    .spacing()
+                    .interact_size
+                    .y
+                    .max(18.0)
+                    .max(self.strip_tab_height(ui));
                 // The tabs share the strip with the window buttons on its right.
                 let tabs_w = (bar_w - buttons_w - spacing).max(60.0);
                 let items = if self.screen == AppScreen::InGame {
@@ -5701,7 +5723,10 @@ impl FurcadiaApp {
         }
         let mut action = None;
         let mut start_forget = false;
+        let tab_font = FontId::new(self.strip_tab_font_size(), self.ui_font_family(false));
         ui.horizontal_wrapped(|ui| {
+            // The same padding and font as a character tab, so both line up on one line.
+            ui.spacing_mut().button_padding = Vec2::new(4.0, Self::STRIP_TAB_PADDING_Y);
             for (idx, account) in self.accounts.iter().enumerate() {
                 let selected = idx == self.active_account_idx;
                 let hover = if account.email.trim().is_empty() {
@@ -5716,10 +5741,10 @@ impl FurcadiaApp {
                 let label = Self::fitted_label(
                     &account_tab_label(account),
                     ui.max_rect().width(),
-                    |s| Self::button_label_width(ui, s, &FontId::proportional(12.0)),
+                    |s| Self::button_label_width(ui, s, &tab_font),
                 );
                 if ui
-                    .selectable_label(selected, RichText::new(label).size(12.0))
+                    .selectable_label(selected, RichText::new(label).font(tab_font.clone()))
                     .on_hover_text(hover)
                     .clicked()
                     && !selected
