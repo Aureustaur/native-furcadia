@@ -10,6 +10,45 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Exclusive lock around one read, merge and write of `config.ini`.
+///
+/// A second client window holds the same lock, so the two windows cannot interleave a
+/// read and a write and lose each other's accounts. The lock file is separate from
+/// `config.ini`, so truncating the config never breaks the lock. The operating system
+/// drops the lock when the process ends.
+pub struct ConfigFileLock {
+    file: fs::File,
+}
+
+impl ConfigFileLock {
+    fn lock_path(path: &Path) -> PathBuf {
+        let mut name = path.as_os_str().to_owned();
+        name.push(".lock");
+        PathBuf::from(name)
+    }
+
+    pub fn acquire(path: &Path) -> io::Result<Self> {
+        let lock_path = Self::lock_path(path);
+        if let Some(parent) = lock_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(&lock_path)?;
+        // Blocks until the other window finishes its own save.
+        file.lock()?;
+        Ok(Self { file })
+    }
+}
+
+impl Drop for ConfigFileLock {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+    }
+}
+
 fn new_sync_device_id() -> String {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -18,9 +57,50 @@ fn new_sync_device_id() -> String {
     format!("device-{stamp:x}-{:x}", std::process::id())
 }
 
+/// One saved Furcadia account.
+///
+/// The email names the account's tab, so an account is only written to disk when
+/// [`Self::remember_email`] is on. An account with that choice off exists for this run
+/// of the client only. Account credentials never leave the local `config.ini` and are
+/// stripped from shared sync snapshots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedAccount {
+    pub email: String,
+    pub password: String,
+    /// When `false` this account is not written to `config.ini` at all, so neither its
+    /// email nor its password is stored on disk.
+    pub remember_email: bool,
+    /// When `false` the password is not written to disk.
+    pub remember_password: bool,
+    /// Log in to this account at startup.
+    pub auto_login: bool,
+    /// Last character played on this account.
+    pub character: String,
+}
+
+impl Default for SavedAccount {
+    fn default() -> Self {
+        Self {
+            email: String::new(),
+            password: String::new(),
+            remember_email: true,
+            remember_password: true,
+            auto_login: false,
+            character: String::new(),
+        }
+    }
+}
+
 /// Persisted login, logging, notification, font, tray, and Pounce preferences.
+///
+/// The top-level `email`, `password`, `character`, `remember_password` and `auto_login`
+/// keys mirror the active entry of [`Self::accounts`]. They stay for older builds and
+/// for the shared-settings snapshot; the account list is the source of truth.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientConfig {
+    pub accounts: Vec<SavedAccount>,
+    /// Index into [`Self::accounts`] of the account the client starts with.
+    pub active_account: usize,
     pub email: String,
     pub character: String,
     pub password: String,
@@ -125,6 +205,8 @@ pub struct ClientConfig {
 impl Default for ClientConfig {
     fn default() -> Self {
         Self {
+            accounts: Vec::new(),
+            active_account: 0,
             email: String::new(),
             character: String::new(),
             password: String::new(),
@@ -271,6 +353,85 @@ impl ClientConfig {
         self.save_shared_settings()
     }
 
+    /// Saves to the default path and keeps the accounts another running client has
+    /// written since this one loaded its copy.
+    ///
+    /// `dropped` holds the emails this client means to remove (forgotten accounts, and
+    /// accounts whose "remember" choice is off). Those are deleted from the file instead
+    /// of being copied back from it.
+    pub fn save_default_merged(&self, dropped: &[String]) -> io::Result<()> {
+        let Some(path) = Self::default_path() else {
+            return Ok(());
+        };
+        self.save_merged(&path, dropped)
+    }
+
+    /// Saves to `path` under the config lock, keeping the accounts that are already in
+    /// the file. Two running clients use this so neither loses the other's account.
+    pub fn save_merged(&self, path: &Path, dropped: &[String]) -> io::Result<()> {
+        // Best effort: the merge below already keeps the accounts, and a read-only or
+        // network file system may refuse a lock.
+        let _lock = ConfigFileLock::acquire(path).ok();
+        let mut merged = self.clone();
+        if let Ok(text) = fs::read_to_string(path) {
+            let on_disk = Self::parse(&text);
+            merged.merge_accounts_from(&on_disk, dropped);
+        }
+        merged.save(path)?;
+        merged.save_shared_settings()
+    }
+
+    /// The account the client starts with.
+    pub fn active_saved_account(&self) -> Option<&SavedAccount> {
+        self.accounts.get(self.active_account)
+    }
+
+    /// Adds the accounts another client saved that this one does not have yet.
+    ///
+    /// The active account keeps this client's copy, because the user may have just typed
+    /// a new password for it. Every other account takes the copy from the file, because
+    /// this client cannot have edited it since it started.
+    pub fn merge_accounts_from(&mut self, other: &Self, dropped: &[String]) {
+        let is_dropped = |email: &str| {
+            let email = email.trim();
+            !email.is_empty()
+                && dropped
+                    .iter()
+                    .any(|gone| gone.trim().eq_ignore_ascii_case(email))
+        };
+        // Remember which account is active by email, because dropping an account can
+        // move its position in the list.
+        let active_email = self
+            .active_saved_account()
+            .map(|account| account.email.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        self.accounts
+            .retain(|account| !is_dropped(&account.email));
+        for account in &other.accounts {
+            if !account.remember_email || is_dropped(&account.email) {
+                continue;
+            }
+            let email_key = account.email.trim().to_ascii_lowercase();
+            if email_key.is_empty() || email_key == active_email {
+                continue;
+            }
+            if let Some(mine) = self
+                .accounts
+                .iter_mut()
+                .find(|mine| mine.email.trim().eq_ignore_ascii_case(&account.email))
+            {
+                *mine = account.clone();
+            } else {
+                self.accounts.push(account.clone());
+            }
+        }
+        if !active_email.is_empty() {
+            if let Some(idx) = self.account_index_for_email(&active_email) {
+                self.active_account = idx;
+            }
+        }
+    }
+
     pub fn save_local_default(&self) -> io::Result<()> {
         let Some(path) = Self::default_path() else {
             return Ok(());
@@ -324,6 +485,8 @@ impl ClientConfig {
         let mut shared = self.clone();
         shared.email.clear();
         shared.password.clear();
+        shared.accounts.clear();
+        shared.active_account = 0;
         shared.remember_email = false;
         shared.remember_password = false;
         shared.auto_login = false;
@@ -460,6 +623,9 @@ impl ClientConfig {
 
     pub fn parse(text: &str) -> Self {
         let mut cfg = Self::default();
+        // The email names the account to start with. A position in the list is not stable
+        // when another window adds or drops an account.
+        let mut active_email_hint: Option<String> = None;
         for line in text.lines() {
             let trimmed = line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -479,6 +645,37 @@ impl ClientConfig {
                         cfg.remember_password = flag;
                     }
                     "auto_login" => cfg.auto_login = v.trim() == "true",
+                    "active_account" => cfg.active_account = v.trim().parse().unwrap_or(0),
+                    "active_account_email" => active_email_hint = Some(v.trim().to_owned()),
+                    "account.email" => cfg.accounts.push(SavedAccount {
+                        email: v.trim().to_owned(),
+                        ..SavedAccount::default()
+                    }),
+                    "account.password" => {
+                        if let Some(account) = cfg.accounts.last_mut() {
+                            account.password = v.trim_end_matches('\r').to_owned();
+                        }
+                    }
+                    "account.character" => {
+                        if let Some(account) = cfg.accounts.last_mut() {
+                            account.character = v.trim().to_owned();
+                        }
+                    }
+                    "account.remember_email" => {
+                        if let Some(account) = cfg.accounts.last_mut() {
+                            account.remember_email = v.trim() != "false";
+                        }
+                    }
+                    "account.remember_password" => {
+                        if let Some(account) = cfg.accounts.last_mut() {
+                            account.remember_password = v.trim() != "false";
+                        }
+                    }
+                    "account.auto_login" => {
+                        if let Some(account) = cfg.accounts.last_mut() {
+                            account.auto_login = v.trim() == "true";
+                        }
+                    }
                     "watch" => {
                         cfg.watchlist = v
                             .split(',')
@@ -726,12 +923,33 @@ impl ClientConfig {
                 }
             }
         }
-        if !cfg.remember_email {
-            cfg.email.clear();
+        // Migrate the pre-multi-account single login into the account list, so an
+        // existing `config.ini` opens with its account already in the first tab.
+        if cfg.accounts.is_empty() && (!cfg.email.is_empty() || !cfg.character.is_empty()) {
+            cfg.accounts.push(SavedAccount {
+                email: cfg.email.clone(),
+                password: cfg.password.clone(),
+                remember_email: cfg.remember_email,
+                remember_password: cfg.remember_password,
+                auto_login: cfg.auto_login,
+                character: cfg.character.clone(),
+            });
         }
-        if !cfg.remember_password {
-            cfg.password.clear();
+        if cfg.accounts.is_empty() {
+            // A client with "Remember my email address" off saves no account at all, so
+            // the placeholder must keep that choice instead of defaulting it back on.
+            cfg.accounts.push(SavedAccount {
+                remember_email: cfg.remember_email,
+                ..SavedAccount::default()
+            });
         }
+        cfg.active_account = cfg.active_account.min(cfg.accounts.len() - 1);
+        if let Some(email) = active_email_hint.as_deref() {
+            if let Some(idx) = cfg.account_index_for_email(email) {
+                cfg.active_account = idx;
+            }
+        }
+        cfg.sync_legacy_login_from_active_account();
         let character_key: String = cfg
             .character
             .chars()
@@ -875,7 +1093,59 @@ impl ClientConfig {
                 ));
             }
         }
+        serialized.push_str(&format!("active_account={}\n", self.active_account));
+        // An account the user chose not to remember must not leak its email through this
+        // hint either.
+        let active_email = self
+            .active_saved_account()
+            .filter(|account| account.remember_email)
+            .map(|account| strip_nl(&account.email))
+            .unwrap_or_default();
+        serialized.push_str(&format!("active_account_email={active_email}\n"));
+        // An account the user chose not to remember is skipped whole, so its email and
+        // its password both stay out of the file.
+        for account in self
+            .accounts
+            .iter()
+            .filter(|account| account.remember_email)
+        {
+            let password = if account.remember_password {
+                strip_nl(&account.password)
+            } else {
+                String::new()
+            };
+            serialized.push_str(&format!(
+                "account.email={}\naccount.password={}\naccount.character={}\naccount.remember_email={}\naccount.remember_password={}\naccount.auto_login={}\n",
+                strip_nl(&account.email),
+                password,
+                strip_nl(&account.character),
+                account.remember_email,
+                account.remember_password,
+                account.auto_login,
+            ));
+        }
         serialized
+    }
+
+    /// Copies the active account's credentials into the legacy top-level keys.
+    pub fn sync_legacy_login_from_active_account(&mut self) {
+        let Some(account) = self.accounts.get(self.active_account).cloned() else {
+            return;
+        };
+        self.email = account.email;
+        self.password = account.password;
+        self.character = account.character;
+        self.remember_email = account.remember_email;
+        self.remember_password = account.remember_password;
+        self.auto_login = account.auto_login;
+    }
+
+    /// Index of the saved account with this email, compared without case.
+    pub fn account_index_for_email(&self, email: &str) -> Option<usize> {
+        let wanted = email.trim();
+        self.accounts
+            .iter()
+            .position(|account| account.email.trim().eq_ignore_ascii_case(wanted))
     }
 }
 
@@ -896,8 +1166,281 @@ mod tests {
     }
 
     #[test]
+    fn legacy_single_login_becomes_the_first_account() {
+        let cfg = ClientConfig::parse(
+            "email=one@example.com\npassword=secret\ncharacter=Amala\nremember_password=true\n",
+        );
+        assert_eq!(cfg.accounts.len(), 1);
+        assert_eq!(cfg.accounts[0].email, "one@example.com");
+        assert_eq!(cfg.accounts[0].password, "secret");
+        assert_eq!(cfg.accounts[0].character, "Amala");
+        assert_eq!(cfg.active_account, 0);
+        // The legacy keys follow the active account.
+        assert_eq!(cfg.email, "one@example.com");
+        assert_eq!(cfg.character, "Amala");
+    }
+
+    #[test]
+    fn legacy_login_with_email_not_remembered_keeps_the_address_for_this_run() {
+        let cfg = ClientConfig::parse("remember_email=false\nemail=one@example.com\n");
+        assert!(!cfg.remember_email);
+        assert_eq!(cfg.accounts.len(), 1);
+        assert_eq!(cfg.accounts[0].email, "one@example.com");
+        assert!(!cfg.accounts[0].remember_email);
+        assert_eq!(cfg.email, "one@example.com");
+    }
+
+    #[test]
+    fn remember_email_off_survives_a_restart() {
+        let cfg = ClientConfig::parse("remember_email=false\nemail=one@example.com\n");
+        assert!(!cfg.remember_email);
+
+        // The first save keeps the choice and writes no address.
+        let text = cfg.serialize();
+        assert!(text.contains("remember_email=false"), "{text}");
+        assert!(!text.contains("one@example.com"), "{text}");
+
+        // The next start must not switch the choice back on.
+        let again = ClientConfig::parse(&text);
+        assert!(!again.remember_email);
+        assert_eq!(again.accounts.len(), 1);
+        assert!(!again.accounts[0].remember_email);
+    }
+
+    #[test]
+    fn multiple_accounts_roundtrip() {
+        let mut cfg = ClientConfig::default();
+        cfg.accounts = vec![
+            SavedAccount {
+                email: "one@example.com".to_owned(),
+                password: "first".to_owned(),
+                remember_email: true,
+                remember_password: true,
+                auto_login: true,
+                character: "Amala".to_owned(),
+            },
+            SavedAccount {
+                email: "two@example.com".to_owned(),
+                password: "second".to_owned(),
+                remember_email: true,
+                remember_password: false,
+                auto_login: false,
+                character: "Tactful".to_owned(),
+            },
+        ];
+        cfg.active_account = 1;
+
+        let parsed = ClientConfig::parse(&cfg.serialize());
+        assert_eq!(parsed.accounts.len(), 2);
+        assert_eq!(parsed.accounts[0], cfg.accounts[0]);
+        assert_eq!(parsed.accounts[1].email, "two@example.com");
+        assert_eq!(parsed.accounts[1].character, "Tactful");
+        // A password the user chose not to remember is never written to disk.
+        assert_eq!(parsed.accounts[1].password, "");
+        assert!(!parsed.accounts[1].remember_password);
+        assert_eq!(parsed.active_account, 1);
+        assert_eq!(parsed.email, "two@example.com");
+        assert_eq!(parsed.character, "Tactful");
+    }
+
+    #[test]
+    fn unsaved_account_is_never_written_to_disk() {
+        let mut cfg = ClientConfig::default();
+        cfg.accounts = vec![
+            SavedAccount {
+                email: "keep@example.com".to_owned(),
+                password: "keep-secret".to_owned(),
+                ..SavedAccount::default()
+            },
+            SavedAccount {
+                email: "private@example.com".to_owned(),
+                password: "private-secret".to_owned(),
+                remember_email: false,
+                ..SavedAccount::default()
+            },
+        ];
+        cfg.active_account = 1;
+
+        let text = cfg.serialize();
+        assert!(text.contains("keep@example.com"));
+        assert!(!text.contains("private@example.com"));
+        assert!(!text.contains("private-secret"));
+
+        let parsed = ClientConfig::parse(&text);
+        assert_eq!(parsed.accounts.len(), 1);
+        assert_eq!(parsed.accounts[0].email, "keep@example.com");
+    }
+
+    #[test]
+    fn two_windows_keep_each_others_accounts() {
+        let dir = std::env::temp_dir().join(format!(
+            "furcadia-native-two-windows-{}-{}",
+            std::process::id(),
+            new_sync_device_id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.ini");
+
+        // Window A starts from an empty file and saves its account.
+        let mut window_a = ClientConfig::default();
+        window_a.accounts = vec![SavedAccount {
+            email: "a@example.com".to_owned(),
+            password: "a-pass".to_owned(),
+            ..SavedAccount::default()
+        }];
+        window_a.save_merged(&path, &[]).unwrap();
+
+        // Window B was already open with its own account and saves afterwards.
+        let mut window_b = ClientConfig::default();
+        window_b.accounts = vec![SavedAccount {
+            email: "b@example.com".to_owned(),
+            password: "b-pass".to_owned(),
+            ..SavedAccount::default()
+        }];
+        window_b.save_merged(&path, &[]).unwrap();
+
+        // Both logins survive, so the next start shows both account tabs.
+        let text = fs::read_to_string(&path).unwrap();
+        let merged = ClientConfig::parse(&text);
+        assert_eq!(merged.accounts.len(), 2);
+        assert!(merged
+            .accounts
+            .iter()
+            .any(|account| account.email == "a@example.com" && account.password == "a-pass"));
+        assert!(merged
+            .accounts
+            .iter()
+            .any(|account| account.email == "b@example.com" && account.password == "b-pass"));
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn merge_keeps_the_accounts_of_another_window() {
+        let mut mine = ClientConfig::default();
+        mine.accounts = vec![SavedAccount {
+            email: "mine@example.com".to_owned(),
+            password: "mine-pass".to_owned(),
+            ..SavedAccount::default()
+        }];
+        let mut on_disk = ClientConfig::default();
+        on_disk.accounts = vec![
+            SavedAccount {
+                email: "mine@example.com".to_owned(),
+                password: "stale".to_owned(),
+                ..SavedAccount::default()
+            },
+            SavedAccount {
+                email: "other-window@example.com".to_owned(),
+                password: "other-pass".to_owned(),
+                ..SavedAccount::default()
+            },
+        ];
+
+        mine.merge_accounts_from(&on_disk, &[]);
+        assert_eq!(mine.accounts.len(), 2);
+        // The account this window is using keeps the password typed here.
+        assert_eq!(mine.accounts[0].password, "mine-pass");
+        assert_eq!(mine.accounts[1].email, "other-window@example.com");
+    }
+
+    #[test]
+    fn merge_takes_the_file_copy_of_other_accounts() {
+        let mut mine = ClientConfig::default();
+        mine.accounts = vec![
+            SavedAccount {
+                email: "mine@example.com".to_owned(),
+                ..SavedAccount::default()
+            },
+            SavedAccount {
+                email: "shared@example.com".to_owned(),
+                character: "Old".to_owned(),
+                ..SavedAccount::default()
+            },
+        ];
+        mine.active_account = 0;
+        let mut on_disk = ClientConfig::default();
+        on_disk.accounts = vec![SavedAccount {
+            email: "shared@example.com".to_owned(),
+            character: "Newer".to_owned(),
+            ..SavedAccount::default()
+        }];
+
+        mine.merge_accounts_from(&on_disk, &[]);
+        assert_eq!(mine.accounts.len(), 2);
+        assert_eq!(mine.accounts[1].character, "Newer");
+    }
+
+    #[test]
+    fn merge_does_not_bring_back_a_dropped_account() {
+        let mut mine = ClientConfig::default();
+        let mut on_disk = ClientConfig::default();
+        on_disk.accounts = vec![SavedAccount {
+            email: "gone@example.com".to_owned(),
+            ..SavedAccount::default()
+        }];
+
+        mine.merge_accounts_from(&on_disk, &["gone@example.com".to_owned()]);
+        assert!(mine.accounts.is_empty());
+    }
+
+    #[test]
+    fn active_account_is_picked_by_email_not_position() {
+        let text = "account.email=a@example.com\naccount.email=b@example.com\naccount.email=c@example.com\nactive_account=0\nactive_account_email=c@example.com\n";
+        let cfg = ClientConfig::parse(text);
+        assert_eq!(cfg.active_account, 2);
+        assert_eq!(cfg.email, "c@example.com");
+    }
+
+    #[test]
+    fn account_lookup_ignores_email_case() {
+        let mut cfg = ClientConfig::default();
+        cfg.accounts = vec![SavedAccount {
+            email: "Player@Example.com".to_owned(),
+            ..SavedAccount::default()
+        }];
+        assert_eq!(cfg.account_index_for_email("player@example.com"), Some(0));
+        assert_eq!(cfg.account_index_for_email("other@example.com"), None);
+    }
+
+    #[test]
+    fn shared_snapshot_has_no_accounts_or_passwords() {
+        let dir = std::env::temp_dir().join(format!(
+            "furcadia-native-test-{}-{}",
+            std::process::id(),
+            new_sync_device_id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let mut cfg = ClientConfig::default();
+        cfg.sync_folder = dir.display().to_string();
+        cfg.sync_device_id = "device-test".to_owned();
+        cfg.accounts = vec![SavedAccount {
+            email: "player@example.com".to_owned(),
+            password: "secret".to_owned(),
+            ..SavedAccount::default()
+        }];
+        cfg.save(&dir.join("config.ini")).unwrap();
+        cfg.save_shared_settings().unwrap();
+
+        let shared = fs::read_to_string(dir.join("settings-device-test.ini")).unwrap();
+        assert!(!shared.contains("player@example.com"));
+        assert!(!shared.contains("secret"));
+        assert!(!shared.contains("account.email"));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn config_roundtrip() {
         let cfg = ClientConfig {
+            accounts: vec![SavedAccount {
+                email: "user@example.com".into(),
+                password: "secret".into(),
+                remember_email: true,
+                remember_password: true,
+                auto_login: false,
+                character: "Tactful".into(),
+            }],
+            active_account: 0,
             email: "user@example.com".into(),
             character: "Tactful".into(),
             password: "secret".into(),

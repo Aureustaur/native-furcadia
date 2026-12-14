@@ -25,7 +25,7 @@ pub use assets::{AssetLocator, Palette};
 pub use auth::{fetch_account_characters, parse_clogin_xml, AccountInfo, AuthError, CharacterSummary};
 pub use chat::{parse_chat_line, unescape_html, ChatLine, ChatSpan, ChatStyle};
 pub use client::{ClientError, ConnectionConfig, FurcadiaClient, SessionState};
-pub use config::ClientConfig;
+pub use config::{ClientConfig, SavedAccount};
 pub use dragonspeak::{DsArg, DsCategory, DsError, DsLine, DsScript, DsTrigger};
 pub use fox::{
     decode_fsh_sprites, FoxActiveSlot, FoxAnimStep, FoxArchive, FoxAvatarShape, FoxError,

@@ -90,7 +90,8 @@ use furcadia_client::{
     AccountInfo, AssetLocator, Avatar, AvatarAppearance, ChatLine, ChatSpan, CharacterSummary,
     ClientCommand, ClientConfig, ConnectionConfig, FoxArchive, FoxAvatarShape, FoxFrame, FoxLayer,
     FurcadiaClient, FurcadiaMap, LookedPlayerInfo, NewsEntry, OnlineStatus, Palette, PounceEvent,
-    PounceMonitor, RegionLayer, RemapLuts, ServerMessage, SessionState, WorldState, DEFAULT_HOST,
+    PounceMonitor, RegionLayer, RemapLuts, SavedAccount, ServerMessage, SessionState, WorldState,
+    DEFAULT_HOST,
     DEFAULT_PORT,
 };
 
@@ -443,6 +444,17 @@ const CARD_PURPLE: Color32 = Color32::from_rgb(34, 22, 68);
 const INPUT_PURPLE: Color32 = Color32::from_rgb(20, 12, 40);
 const GOLD: Color32 = Color32::from_rgb(212, 169, 74);
 const GOLD_DIM: Color32 = Color32::from_rgb(165, 130, 62);
+
+/// A click on the account tab strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AccountTabAction {
+    /// Show this saved account.
+    Switch(usize),
+    /// Start a blank account tab.
+    Add,
+    /// Drop the active account from the saved list.
+    Forget,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppScreen {
@@ -2201,8 +2213,16 @@ struct MisspelledWord {
 
 enum NetToUi {
     Status(String),
-    AuthError(String),
-    Authenticated(AccountInfo),
+    AuthError {
+        /// Account the failed request was made for.
+        email: String,
+        message: String,
+    },
+    Authenticated {
+        /// Account the character list belongs to.
+        email: String,
+        info: AccountInfo,
+    },
     News(Vec<NewsEntry>),
     ConnectStage {
         seq: u64,
@@ -2262,7 +2282,11 @@ struct CacheUsageStats {
 }
 
 struct BackgroundSession {
+    /// Index into the account's character list this session was started from.
     char_idx: usize,
+    /// Email of the saved account this session belongs to. The email, not a list index,
+    /// so forgetting another account cannot move a tab onto the wrong login.
+    account_email: String,
     char_name: String,
     live_desc_input: String,
     is_connected: bool,
@@ -2304,6 +2328,17 @@ struct FurcadiaApp {
     remember_email: bool,
     remember_password: bool,
     auto_login: bool,
+    /// Saved accounts, in tab order. The login form fields mirror the active entry.
+    accounts: Vec<SavedAccount>,
+    active_account_idx: usize,
+    /// Emails this window removed on purpose. The save path tells the file to drop them,
+    /// so a second window cannot copy them back.
+    forgotten_accounts: Vec<String>,
+    /// Email waiting for the user to confirm that it should be forgotten.
+    pending_forget: Option<String>,
+    /// Account the live session was opened on. The login form can already show another
+    /// account, so the tab label and the tab sent to the background read this, not the form.
+    session_account_email: String,
     auth_busy: bool,
     auth_error: Option<String>,
 
@@ -2934,14 +2969,29 @@ impl FurcadiaApp {
 
         let world = WorldState::default();
 
-        let mut auth_busy = false;
-        if cfg.auto_login && !cfg.email.is_empty() && !cfg.password.is_empty() {
-            auth_busy = true;
-            let _ = to_net.send(UiToNet::AuthenticateAccount {
-                email: cfg.email.clone(),
-                password: cfg.password.clone(),
-            });
+        let mut accounts = cfg.accounts.clone();
+        if accounts.is_empty() {
+            accounts.push(SavedAccount::default());
         }
+        let active_account_idx = cfg.active_account.min(accounts.len() - 1);
+
+        let mut auth_busy = false;
+        if let Some(account) = accounts.get(active_account_idx) {
+            if account.auto_login && !account.email.is_empty() && !account.password.is_empty() {
+                auth_busy = true;
+                let _ = to_net.send(UiToNet::AuthenticateAccount {
+                    email: account.email.clone(),
+                    password: account.password.clone(),
+                });
+            }
+        }
+
+        // The live session belongs to the account the client starts with, until a login
+        // for another account begins.
+        let session_account_email = accounts
+            .get(active_account_idx)
+            .map(|account| account.email.trim().to_owned())
+            .unwrap_or_default();
 
         if cfg.log_retention_days > 0 {
             if let Some(dir) = default_logs_dir() {
@@ -2957,6 +3007,11 @@ impl FurcadiaApp {
             remember_email: cfg.remember_email,
             remember_password: cfg.remember_password,
             auto_login: cfg.auto_login,
+            accounts,
+            active_account_idx,
+            session_account_email,
+            forgotten_accounts: Vec::new(),
+            pending_forget: None,
             auth_busy,
             auth_error: None,
             account_info: None,
@@ -3212,6 +3267,11 @@ impl FurcadiaApp {
             dice_roll: cfg.dice_roll.clone(),
         };
         app.apply_font_settings(&ctx);
+        if std::env::var_os("FURC_DEMO_IN_GAME").is_some() {
+            // Developer demo: reach the in-game view without a server. See
+            // `enter_demo_session`.
+            app.enter_demo_session();
+        }
         if app.first_setup_done && app.check_updates_on_startup && !running_in_flatpak() {
             app.trigger_update_check(&ctx);
         }
@@ -3224,7 +3284,25 @@ impl FurcadiaApp {
     }
 
     fn save_config(&self) {
-        let _ = self.current_config().save_default();
+        let _ = self.save_config_result();
+    }
+
+    /// Writes the config under a lock, keeping the accounts another window saved.
+    ///
+    /// Returns the error so a caller that shows a message can report a failed write.
+    fn save_config_result(&self) -> std::io::Result<()> {
+        let mut dropped = self.forgotten_accounts.clone();
+        for account in self
+            .accounts
+            .iter()
+            .filter(|account| !account.remember_email)
+        {
+            let email = account.email.trim();
+            if !email.is_empty() {
+                dropped.push(email.to_owned());
+            }
+        }
+        self.current_config().save_default_merged(&dropped)
     }
 
     /// Writes the config only when the nickname field has text that was not saved yet.
@@ -3271,9 +3349,42 @@ impl FurcadiaApp {
             nickname_entries_with_text(&self.mention_nicknames_by_character);
         let mention_nicknames =
             mention_nicknames_for(&mention_nicknames_by_character, &character).to_owned();
+        let mut accounts = self.accounts.clone();
+        if accounts.is_empty() {
+            accounts.push(SavedAccount::default());
+        }
+        let active_account = self.active_account_idx.min(accounts.len() - 1);
+        if let Some(account) = accounts.get_mut(active_account) {
+            account.email = self.email.trim().to_owned();
+            account.password = self.password.clone();
+            account.remember_email = self.remember_email;
+            account.remember_password = self.remember_password;
+            account.auto_login = self.auto_login;
+            account.character = character.clone();
+        }
+        // An account the user chose not to remember never reaches the file, so the saved
+        // list and the active index are both counted on the remembered accounts only.
+        let mut saved_accounts: Vec<SavedAccount> = accounts
+            .iter()
+            .filter(|account| account.remember_email)
+            .cloned()
+            .collect();
+        let saved_account = saved_active_index(&accounts, active_account);
+        if saved_accounts.is_empty() {
+            // Keep the user's choice in the placeholder, so the box does not spring back
+            // on at the next start.
+            saved_accounts.push(SavedAccount {
+                remember_email: self.remember_email,
+                ..SavedAccount::default()
+            });
+        }
+        let saved_account = saved_account.min(saved_accounts.len() - 1);
         let mut cfg = ClientConfig {
+            accounts: saved_accounts,
+            active_account: saved_account,
             email: self.email.clone(),
-            character,            password: self.password.clone(),
+            character,
+            password: self.password.clone(),
             remember_email: self.remember_email,
             remember_password: self.remember_password,
             auto_login: self.auto_login,
@@ -3410,7 +3521,7 @@ impl FurcadiaApp {
             "Connected. Restart Furcadia Native Client to load the newest synced settings."
                 .to_owned()
         } else {
-            match cfg.save_default() {
+            match self.save_config_result() {
                 Ok(()) => "Sync folder initialized with this computer's settings.".to_owned(),
                 Err(err) => format!("Folder selected, but settings could not be synced: {err}"),
             }
@@ -4381,6 +4492,7 @@ impl FurcadiaApp {
             insert_at,
             BackgroundSession {
                 char_idx: self.selected_char_idx,
+                account_email: self.session_account_email.clone(),
                 char_name,
                 live_desc_input: self.live_desc_input.clone(),
                 is_connected: old_connected,
@@ -4450,14 +4562,25 @@ impl FurcadiaApp {
             return;
         }
         let old_pos = self.active_char_tab_pos.min(self.bg_sessions.len());
-        let target_vis_pos = if idx < old_pos { idx } else { idx + 1 };
+        let target_vis_pos = visible_pos_of_bg(old_pos, idx);
         let target = self.bg_sessions.remove(idx);
+        let target_account_idx = self
+            .accounts
+            .iter()
+            .position(|account| {
+                !account.email.trim().is_empty()
+                    && account
+                        .email
+                        .trim()
+                        .eq_ignore_ascii_case(target.account_email.trim())
+            });
+        let account_changed = target_account_idx
+            .is_some_and(|idx| idx != self.active_account_idx);
+        if let Some(idx) = target_account_idx.filter(|&idx| idx != self.active_account_idx) {
+            self.load_account_into_form(idx);
+        }
         if self.is_connected {
-            let insert_idx = if idx < old_pos {
-                old_pos.saturating_sub(1)
-            } else {
-                old_pos
-            };
+            let insert_idx = bg_insert_pos(old_pos, idx);
             self.active_char_tab_pos = insert_idx;
             self.suspend_active_session_to_bg(ctx);
             self.active_char_tab_pos = target_vis_pos;
@@ -4498,6 +4621,12 @@ impl FurcadiaApp {
         self.cam_offset = target.cam_offset;
         self.to_net = target.to_net;
         self.from_net = target.from_net;
+        self.session_account_email = target.account_email;
+        if account_changed {
+            // The choice must survive a restart, and the other account gets its character
+            // list on this tab's own channel so a reconnect can resend its colour code.
+            self.log_in_or_save_choice();
+        }
         self.looked_player = target.looked_player;
         self.main_looked_player = target.main_looked_player;
         self.pending_silent_tab_glooks.clear();
@@ -4803,11 +4932,362 @@ impl FurcadiaApp {
         }
     }
 
+    /// True when the open character tabs belong to more than one account, so each tab
+    /// must show the account that owns it to stay tellable apart.
+    /// True when the open character tabs belong to more than one account, so the labels
+    /// need the account name to tell them apart. `current` is the account of the tab that
+    /// stands for the session or form being shown.
+    fn character_tabs_span_accounts(&self, current: &str) -> bool {
+        let accounts: Vec<String> = self
+            .bg_sessions
+            .iter()
+            .map(|session| session.account_email.clone())
+            .collect();
+        tabs_span_accounts(current, &accounts)
+    }
+
+    /// Email of the account the login and character screens show.
+    fn active_account_email(&self) -> String {
+        self.accounts
+            .get(self.active_account_idx)
+            .map(|account| account.email.trim().to_owned())
+            .unwrap_or_default()
+    }
+
+    /// Copies the login form fields into the active account entry.
+    fn store_active_account_fields(&mut self) {
+        if self.accounts.is_empty() {
+            self.accounts.push(SavedAccount::default());
+        }
+        let idx = self.active_account_idx.min(self.accounts.len() - 1);
+        if let Some(account) = self.accounts.get_mut(idx) {
+            account.email = self.email.trim().to_owned();
+            account.password = self.password.clone();
+            account.remember_email = self.remember_email;
+            account.remember_password = self.remember_password;
+            account.auto_login = self.auto_login;
+        }
+        // Typing a forgotten email again makes it a live account once more.
+        let email = self.email.trim().to_owned();
+        if !email.is_empty() {
+            self.forgotten_accounts
+                .retain(|gone| !gone.trim().eq_ignore_ascii_case(&email));
+        }
+    }
+
+    /// Shows the saved account at `idx` in the login form and the character picker.
+    fn load_account_into_form(&mut self, idx: usize) {
+        self.store_active_account_fields();
+        self.apply_account_fields(idx);
+    }
+
+    /// Shows the account at `idx` without writing the current form back first.
+    fn apply_account_fields(&mut self, idx: usize) {
+        if self.accounts.is_empty() {
+            self.accounts.push(SavedAccount::default());
+        }
+        self.active_account_idx = idx.min(self.accounts.len() - 1);
+        let account = self.accounts[self.active_account_idx].clone();
+        self.email = account.email;
+        self.password = account.password;
+        self.remember_email = account.remember_email;
+        self.remember_password = account.remember_password;
+        self.auto_login = account.auto_login;
+        self.saved_character = account.character;
+        self.account_info = None;
+        self.selected_char_idx = 0;
+        self.auth_error = None;
+        self.auth_busy = false;
+    }
+
+    /// Switches the picker to another saved account and fetches its characters.
+    fn switch_account(&mut self, idx: usize) {
+        if idx == self.active_account_idx && self.account_info.is_some() {
+            return;
+        }
+        self.pending_forget = None;
+        self.load_account_into_form(idx);
+        if !self.log_in_or_save_choice() {
+            self.screen = AppScreen::Login;
+        }
+    }
+
+    /// Starts the login for the account in the form. When that account has no saved
+    /// password, no login can start, so the choice is saved on its own and the caller shows
+    /// the login form. This is what keeps the tab you clicked after a restart.
+    fn log_in_or_save_choice(&mut self) -> bool {
+        if self.email.is_empty() || self.password.is_empty() {
+            self.save_config();
+            return false;
+        }
+        self.trigger_login();
+        true
+    }
+
+    /// Starts a blank account tab and shows its login form.
+    fn add_account(&mut self) {
+        self.pending_forget = None;
+        self.load_account_into_form(self.active_account_idx);
+        self.accounts.push(SavedAccount::default());
+        let last = self.accounts.len() - 1;
+        self.load_account_into_form(last);
+        self.email.clear();
+        self.password.clear();
+        self.saved_character.clear();
+        self.screen = AppScreen::Login;
+    }
+
+    /// Drops the active account from the saved list. Its character tabs stay connected.
+    fn forget_active_account(&mut self) {
+        if self.accounts.len() <= 1 {
+            return;
+        }
+        // Save the form into the account before dropping it, then show another account
+        // without writing the dropped email back into the list.
+        self.store_active_account_fields();
+        let idx = self.active_account_idx.min(self.accounts.len() - 1);
+        let forgotten = self.accounts[idx].email.trim().to_owned();
+        self.accounts.remove(idx);
+        self.apply_account_fields(idx.min(self.accounts.len() - 1));
+        if !forgotten.is_empty() {
+            self.forgotten_accounts.push(forgotten);
+        }
+        self.save_config();
+    }
+
+    fn apply_account_tab_action(&mut self, action: AccountTabAction) {
+        match action {
+            AccountTabAction::Switch(idx) => self.switch_account(idx),
+            AccountTabAction::Add => self.add_account(),
+            AccountTabAction::Forget => self.forget_active_account(),
+        }
+    }
+
+    /// Developer demo, enabled only by the environment variable `FURC_DEMO_IN_GAME`.
+    ///
+    /// Opens the in-game view with three fake connected characters over two accounts, so
+    /// the in-game account row and the tab switching can be checked without a Furcadia
+    /// login. It opens no socket and sends nothing to any server.
+    fn enter_demo_session(&mut self) {
+        while self.accounts.len() < 2 {
+            let email = format!("demo{}@example.com", self.accounts.len() + 1);
+            self.accounts.push(SavedAccount {
+                email,
+                ..SavedAccount::default()
+            });
+        }
+        let first = self.accounts[0].email.clone();
+        let second = self.accounts[1].email.clone();
+
+        self.load_account_into_form(0);
+        self.screen = AppScreen::InGame;
+        self.is_connected = true;
+        self.status_text = "Demo session (no server)".to_owned();
+        self.world.self_name = Some("DemoOne".to_owned());
+        self.saved_character = "DemoOne".to_owned();
+        self.session_account_email = self.active_account_email();
+        self.bg_sessions = vec![
+            Self::demo_bg_session(first, "DemoTwo"),
+            Self::demo_bg_session(second, "DemoThree"),
+        ];
+        self.active_char_tab_pos = 0;
+    }
+
+    /// A fake background session for the developer demo. Both far ends of its channels are
+    /// dropped at once, so a send fails quietly and the receive loop finds an empty
+    /// channel, which is what a session with no server looks like.
+    fn demo_bg_session(account_email: String, name: &str) -> BackgroundSession {
+        let (to_net, _ui_rx) = mpsc::channel();
+        let (_worker_tx, from_net) = mpsc::channel();
+        let mut world = WorldState::default();
+        world.self_name = Some(name.to_owned());
+        BackgroundSession {
+            char_idx: 0,
+            account_email,
+            char_name: name.to_owned(),
+            live_desc_input: String::new(),
+            is_connected: true,
+            status_text: "Demo session (no server)".to_owned(),
+            world,
+            chat_log: Vec::new(),
+            whispers: Vec::new(),
+            active_chat_tab: None,
+            main_chat_draft: String::new(),
+            pending_whisper_echoes: Vec::new(),
+            current_dream_dir: None,
+            current_dream_url: None,
+            pending_dream_modern: None,
+            pending_dream_name: None,
+            pending_dream_received_bytes: 0,
+            pending_dream_total_bytes: None,
+            pending_dream_stage: String::new(),
+            cam_offset: Vec2::ZERO,
+            unread_count: 0,
+            cookies_collected: None,
+            cookies_total: None,
+            looked_player: None,
+            main_looked_player: None,
+            to_net,
+            from_net,
+        }
+    }
+
+    /// Square size of the small "×" that closes a character tab. It is set here, not left
+    /// to the widget, so a tab plus its close button can be measured before layout.
+    fn char_tab_close_size(ui: &egui::Ui) -> Vec2 {
+        let side = (ui.spacing().interact_size.y - 2.0).max(16.0);
+        Vec2::splat(side)
+    }
+
+    /// Width of one tab plus its close button, so the two can be laid out as a single item
+    /// and a wrapped tab strip cannot move the close button away from its tab. It counts
+    /// the real text width and the real padding, so two short tabs still share a row when
+    /// they fit.
+    fn tab_pair_width(ui: &egui::Ui, label: &str, font: &FontId) -> f32 {
+        let text_w = ui.fonts(|f| {
+            f.layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+        });
+        let pad_x = ui.spacing().button_padding.x;
+        text_w
+            + 2.0 * pad_x
+            + ui.spacing().item_spacing.x
+            + Self::char_tab_close_size(ui).x
+            + 1.0
+    }
+
+    /// One tab per saved account, plus buttons to add an account and to forget the
+    /// selected one. Forgetting asks first, because it deletes the saved login.
+    fn render_account_tabs(&mut self, ui: &mut egui::Ui) -> Option<AccountTabAction> {
+        if let Some(email) = self.pending_forget.clone() {
+            let mut confirmed = false;
+            let mut cancelled = false;
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(
+                    Color32::from_rgb(255, 190, 90),
+                    format!(
+                        "Forget the saved login for {}?",
+                        account_email_short_label(&email)
+                    ),
+                );
+                confirmed = ui.button("Forget").clicked();
+                cancelled = ui.button("Keep").clicked();
+            });
+            if confirmed || cancelled {
+                self.pending_forget = None;
+            }
+            return confirmed.then_some(AccountTabAction::Forget);
+        }
+        let mut action = None;
+        let mut start_forget = false;
+        ui.horizontal_wrapped(|ui| {
+            for (idx, account) in self.accounts.iter().enumerate() {
+                let selected = idx == self.active_account_idx;
+                let hover = if account.email.trim().is_empty() {
+                    "Enter the email address for this account".to_owned()
+                } else if !account.remember_email {
+                    format!("{} (not saved on this computer)", account.email.trim())
+                } else if account.password.is_empty() {
+                    format!("{} (password not saved)", account.email.trim())
+                } else {
+                    account.email.trim().to_owned()
+                };
+                if ui
+                    .selectable_label(selected, RichText::new(account_tab_label(account)).size(12.0))
+                    .on_hover_text(hover)
+                    .clicked()
+                    && !selected
+                {
+                    action = Some(AccountTabAction::Switch(idx));
+                }
+            }
+            if ui
+                .small_button("+ Account")
+                .on_hover_text("Add another Furcadia account")
+                .clicked()
+            {
+                action = Some(AccountTabAction::Add);
+            }
+            if self.accounts.len() > 1
+                && ui
+                    .small_button("Forget")
+                    .on_hover_text("Remove the selected account from the saved list")
+                    .clicked()
+            {
+                start_forget = true;
+            }
+        });
+        if start_forget {
+            let email = self
+                .accounts
+                .get(self.active_account_idx)
+                .map(|account| account.email.trim().to_owned())
+                .unwrap_or_default();
+            if email.is_empty() {
+                // A blank tab has no saved login to lose, so drop it at once.
+                action = Some(AccountTabAction::Forget);
+            } else {
+                self.pending_forget = Some(email);
+            }
+        }
+        action
+    }
+
+    /// Shows the account's character picker without closing the live character.
+    fn open_account_in_picker(&mut self, idx: usize, ctx: &egui::Context) {
+        if idx == self.active_account_idx && self.account_info.is_some() {
+            return;
+        }
+        if self.is_connected {
+            self.suspend_active_session_to_bg(ctx);
+            self.active_char_tab_pos = self.bg_sessions.len();
+        }
+        self.load_account_into_form(idx);
+        // Without a saved password no character list can arrive, so ask for it instead of
+        // showing a picker that would wait forever.
+        self.screen = if self.log_in_or_save_choice() {
+            AppScreen::CharacterSelect
+        } else {
+            AppScreen::Login
+        };
+    }
+
+    /// In-game "+ Account": keep the live character and start a blank account tab.
+    fn open_new_account_in_picker(&mut self, ctx: &egui::Context) {
+        if self.is_connected {
+            self.suspend_active_session_to_bg(ctx);
+            self.active_char_tab_pos = self.bg_sessions.len();
+        }
+        self.add_account();
+    }
+
+    /// In-game account row: switch to a live tab of that account, or open its picker.
+    fn switch_to_account_tab(&mut self, idx: usize, ctx: &egui::Context) {
+        let live_accounts: Vec<String> = self
+            .bg_sessions
+            .iter()
+            .map(|session| session.account_email.clone())
+            .collect();
+        match account_tab_step(
+            &self.accounts,
+            self.active_account_idx,
+            &live_accounts,
+            idx,
+        ) {
+            AccountTabStep::Nothing => {}
+            AccountTabStep::SwitchLive(bg_idx) => self.switch_to_bg_session(bg_idx, ctx),
+            AccountTabStep::OpenForm(idx) => self.open_account_in_picker(idx, ctx),
+        }
+    }
+
     fn trigger_login(&mut self) {
         if self.email.trim().is_empty() || self.password.is_empty() {
             self.auth_error = Some("Please enter your email and password.".into());
             return;
         }
+        self.store_active_account_fields();
+        self.session_account_email = self.email.trim().to_owned();
         self.save_config();
         self.auth_busy = true;
         self.auth_error = None;
@@ -7364,11 +7844,18 @@ impl FurcadiaApp {
         while let Ok(ev) = self.from_net.try_recv() {
             match ev {
                 NetToUi::Status(s) => self.status_text = s,
-                NetToUi::AuthError(err) => {
-                    self.auth_busy = false;
-                    self.auth_error = Some(err);
+                NetToUi::AuthError { email, message } => {
+                    // A reply for an account that is no longer on screen must not land in
+                    // the form of the account the user switched to.
+                    if email.eq_ignore_ascii_case(&self.active_account_email()) {
+                        self.auth_busy = false;
+                        self.auth_error = Some(message);
+                    }
                 }
-                NetToUi::Authenticated(info) => {
+                NetToUi::Authenticated { email, info } => {
+                    if !email.eq_ignore_ascii_case(&self.active_account_email()) {
+                        continue;
+                    }
                     self.auth_busy = false;
                     self.auth_error = None;
                     let mut config_updated = false;
@@ -7413,7 +7900,11 @@ impl FurcadiaApp {
                     if config_updated {
                         self.save_config();
                     }
-                    self.screen = AppScreen::CharacterSelect;
+                    // A background tab can ask for its character list while a character is
+                    // in game; do not drag the user back to the picker in that case.
+                    if matches!(self.screen, AppScreen::Login | AppScreen::CharacterSelect) {
+                        self.screen = AppScreen::CharacterSelect;
+                    }
                 }
                 NetToUi::News(entries) => {
                     self.news = entries;
@@ -10741,14 +11232,15 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
         if self.bg_sessions.is_empty() {
             return;
         }
+        let show_account =
+            self.character_tabs_span_accounts(&self.active_account_email());
         ui.horizontal_wrapped(|ui| {
             let mut switch_to: Option<usize> = None;
             for (idx, bg) in self.bg_sessions.iter().enumerate() {
-                let lbl = if bg.unread_count > 0 {
-                    format!("{} ({})", bg.char_name, bg.unread_count)
-                } else {
-                    bg.char_name.clone()
-                };
+                let mut lbl = character_tab_label(&bg.char_name, &bg.account_email, show_account);
+                if bg.unread_count > 0 {
+                    lbl = format!("{lbl} ({})", bg.unread_count);
+                }
                 let clicked = if bg.unread_count > 0 {
                     ui.add(
                         egui::Button::new(
@@ -10767,14 +11259,29 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                     switch_to = Some(idx);
                 }
             }
-            let _ = ui.selectable_label(true, RichText::new(current_tab_label).size(12.0).strong());
-            if ui
-                .small_button("×")
-                .on_hover_text("Close this tab and return to your logged-in character")
-                .clicked()
-            {
-                switch_to = Some(0);
-            }
+            let current_font = FontId::proportional(12.0);
+            let pair_w = Self::tab_pair_width(ui, current_tab_label, &current_font);
+            // The current tab and its "×" are one item, so wrapping cannot split them.
+            ui.allocate_ui_with_layout(
+                Vec2::new(pair_w, ui.spacing().interact_size.y),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    let _ = ui.selectable_label(
+                        true,
+                        RichText::new(current_tab_label).size(12.0).strong(),
+                    );
+                    if ui
+                        .add_sized(
+                            Self::char_tab_close_size(ui),
+                            egui::Button::new("×"),
+                        )
+                        .on_hover_text("Close this tab and return to your logged-in character")
+                        .clicked()
+                    {
+                        switch_to = Some(0);
+                    }
+                },
+            );
             if let Some(idx) = switch_to {
                 self.switch_to_bg_session(idx, ctx);
             }
@@ -10783,6 +11290,13 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
     }
 
     fn render_login_screen(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("login_account_tabs")
+            .frame(egui::Frame::none().fill(BG_PURPLE).inner_margin(8.0))
+            .show(ctx, |ui| {
+                if let Some(action) = self.render_account_tabs(ui) {
+                    self.apply_account_tab_action(action);
+                }
+            });
         if !self.bg_sessions.is_empty() {
             egui::TopBottomPanel::top("login_tab_bar")
                 .frame(egui::Frame::none().fill(BG_PURPLE).inner_margin(8.0))
@@ -10869,12 +11383,33 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                             let mut changed = false;
                             changed |= ui
                                 .checkbox(&mut self.remember_email, "Remember my email address")
+                                .on_hover_text(
+                                    "Saves this account in config.ini, so its tab has a name and it can keep the password. With this off, the account is not saved at all: the email and password stay in memory until you close the client.",
+                                )
+                                .changed();
+                            if !self.remember_email {
+                                ui.colored_label(
+                                    Color32::from_rgb(255, 190, 90),
+                                    "This account is not saved on this computer. You must type the email and password again next time.",
+                                );
+                            }
+                            changed |= ui
+                                .add_enabled(
+                                    self.remember_email,
+                                    egui::Checkbox::new(
+                                        &mut self.remember_password,
+                                        "Remember my password",
+                                    ),
+                                )
                                 .changed();
                             changed |= ui
-                                .checkbox(&mut self.remember_password, "Remember my password")
-                                .changed();
-                            changed |= ui
-                                .checkbox(&mut self.auto_login, "Log in automatically")
+                                .add_enabled(
+                                    self.remember_email,
+                                    egui::Checkbox::new(
+                                        &mut self.auto_login,
+                                        "Log in automatically",
+                                    ),
+                                )
                                 .changed();
                             if changed {
                                 self.save_config();
@@ -10931,17 +11466,9 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
             .frame(egui::Frame::none().fill(BG_PURPLE).inner_margin(8.0))
             .show(ctx, |ui| {
                 self.render_bg_session_tab_bar(ui, ctx, "New Char (+Char Tab)");
-                ui.horizontal(|ui| {
-                    if ui.button("← Switch Account").clicked() {
-                        self.screen = AppScreen::Login;
-                    }
-                    ui.separator();
-                    ui.label(
-                        RichText::new(format!("Account: {}", self.email))
-                            .color(GOLD)
-                            .strong(),
-                    );
-                });
+                if let Some(action) = self.render_account_tabs(ui) {
+                    self.apply_account_tab_action(action);
+                }
             });
 
         egui::CentralPanel::default()
@@ -12025,12 +12552,36 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                     }
                 });
 
+                // Account tabs sit above the character tabs, like browser window tabs.
+                if self.accounts.len() > 1 {
+                    ui.add_space(3.0);
+                    ui.scope(|ui| {
+                        ui.spacing_mut().button_padding = Vec2::new(6.0, 2.0);
+                        if let Some(action) = self.render_account_tabs(ui) {
+                            match action {
+                                AccountTabAction::Switch(idx) => {
+                                    self.switch_to_account_tab(idx, ctx)
+                                }
+                                AccountTabAction::Add => self.open_new_account_in_picker(ctx),
+                                AccountTabAction::Forget => self.forget_active_account(),
+                            }
+                        }
+                    });
+                }
+
                 // Multi-character in-window session tabs (fixed order on click; drag to reorder)
                 if !self.bg_sessions.is_empty() {
                     ui.add_space(3.0);
                     let total_tabs = self.bg_sessions.len() + 1;
                     let active_pos = self.active_char_tab_pos.min(self.bg_sessions.len());
                     let active_name = self.active_character_name();
+                    let show_account =
+                        self.character_tabs_span_accounts(&self.session_account_email);
+                    let active_label = character_tab_label(
+                        &active_name,
+                        &self.session_account_email,
+                        show_account,
+                    );
                     let mut switch_to: Option<usize> = None;
                     let mut close_bg: Option<usize> = None;
                     let mut close_active = false;
@@ -12041,78 +12592,86 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                     let char_tab_bold = FontId::new(char_tab_sz, self.ui_font_family(true));
 
                     ui.scope(|ui| {
-                        ui.spacing_mut().button_padding = Vec2::new(6.0, 3.0);
+                        ui.spacing_mut().button_padding = Vec2::new(4.0, 3.0);
                         ui.horizontal_wrapped(|ui| {
                             for vis in 0..total_tabs {
-                                if vis == active_pos {
-                                    let resp = ui.add(
-                                        egui::Button::new(
-                                            RichText::new(&active_name)
-                                                .font(char_tab_bold.clone())
-                                                .strong()
-                                                .color(self.colors.tab_active_text),
-                                        )
-                                        .fill(self.colors.tab_active_bg)
-                                        .rounding(4.0)
-                                        .sense(Sense::click_and_drag()),
-                                    );
-                                    if resp.drag_started() {
-                                        self.dragging_char_tab = Some(vis);
+                                let is_active = vis == active_pos;
+                                // Background tabs sit on either side of the active one.
+                                let bg_idx = bg_index_at(vis, active_pos);
+                                let (lbl, unread) = match bg_idx {
+                                    None => (active_label.clone(), false),
+                                    Some(idx) => {
+                                        let bg = &self.bg_sessions[idx];
+                                        let mut lbl = character_tab_label(
+                                            &bg.char_name,
+                                            &bg.account_email,
+                                            show_account,
+                                        );
+                                        if bg.unread_count > 0 {
+                                            lbl = format!("{lbl} ({})", bg.unread_count);
+                                        }
+                                        (lbl, bg.unread_count > 0)
                                     }
-                                    tab_rects.push((vis, resp.rect));
-                                    if ui
-                                        .small_button("×")
-                                        .on_hover_text("Disconnect & close this character tab")
-                                        .clicked()
-                                    {
-                                        close_active = true;
-                                    }
+                                };
+                                let (font_id, text_color, fill) = if is_active {
+                                    (
+                                        char_tab_bold.clone(),
+                                        self.colors.tab_active_text,
+                                        self.colors.tab_active_bg,
+                                    )
+                                } else if unread {
+                                    (
+                                        char_tab_bold.clone(),
+                                        self.colors.tab_unread_text,
+                                        self.colors.tab_unread_bg,
+                                    )
                                 } else {
-                                    let bg_idx = if vis < active_pos { vis } else { vis - 1 };
-                                    let bg = &self.bg_sessions[bg_idx];
-                                    let lbl = if bg.unread_count > 0 {
-                                        format!("{} ({})", bg.char_name, bg.unread_count)
-                                    } else {
-                                        bg.char_name.clone()
-                                    };
-                                    let resp = if bg.unread_count > 0 {
-                                        ui.add(
+                                    (
+                                        char_tab_regular.clone(),
+                                        self.colors.tab_inactive_text,
+                                        self.colors.tab_inactive_bg,
+                                    )
+                                };
+                                // The tab and its close button are one item, so a wrapped
+                                // row cannot put the close button away from its tab.
+                                let pair_w = Self::tab_pair_width(ui, &lbl, &font_id);
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(pair_w, ui.spacing().interact_size.y),
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        let resp = ui.add(
                                             egui::Button::new(
-                                                RichText::new(lbl)
-                                                    .font(char_tab_bold.clone())
-                                                    .strong()
-                                                    .color(self.colors.tab_unread_text),
+                                                RichText::new(&lbl)
+                                                    .font(font_id.clone())
+                                                    .color(text_color),
                                             )
-                                            .fill(self.colors.tab_unread_bg)
+                                            .fill(fill)
                                             .rounding(4.0)
                                             .sense(Sense::click_and_drag()),
-                                        )
-                                    } else {
-                                        ui.add(
-                                            egui::Button::new(
-                                                RichText::new(lbl)
-                                                    .font(char_tab_regular.clone())
-                                                    .color(self.colors.tab_inactive_text),
+                                        );
+                                        if resp.drag_started() {
+                                            self.dragging_char_tab = Some(vis);
+                                        } else if resp.clicked() {
+                                            switch_to = bg_idx;
+                                        }
+                                        tab_rects.push((vis, resp.rect));
+                                        if ui
+                                            .add_sized(
+                                                Self::char_tab_close_size(ui),
+                                                egui::Button::new("\u{00d7}"),
                                             )
-                                            .fill(self.colors.tab_inactive_bg)
-                                            .rounding(4.0)
-                                            .sense(Sense::click_and_drag()),
-                                        )
-                                    };
-                                    if resp.drag_started() {
-                                        self.dragging_char_tab = Some(vis);
-                                    } else if resp.clicked() {
-                                        switch_to = Some(bg_idx);
-                                    }
-                                    tab_rects.push((vis, resp.rect));
-                                    if ui
-                                        .small_button("×")
-                                        .on_hover_text("Disconnect & close this character tab")
-                                        .clicked()
-                                    {
-                                        close_bg = Some(bg_idx);
-                                    }
-                                }
+                                            .on_hover_text(
+                                                "Disconnect & close this character tab",
+                                            )
+                                            .clicked()
+                                        {
+                                            match bg_idx {
+                                                Some(idx) => close_bg = Some(idx),
+                                                None => close_active = true,
+                                            }
+                                        }
+                                    },
+                                );
                             }
                         });
                     });
@@ -19458,7 +20017,10 @@ fn network_worker(rx: Receiver<UiToNet>, tx: Sender<NetToUi>, ctx: egui::Context
                 UiToNet::AuthenticateAccount { email, password } => {
                     match fetch_account_characters(&email, &password) {
                         Ok(info) => {
-                            let _ = tx.send(NetToUi::Authenticated(info));
+                            let _ = tx.send(NetToUi::Authenticated {
+                                email: email.clone(),
+                                info,
+                            });
                             ctx.request_repaint();
                             let news_tx = tx.clone();
                             let news_ctx = ctx.clone();
@@ -19470,7 +20032,10 @@ fn network_worker(rx: Receiver<UiToNet>, tx: Sender<NetToUi>, ctx: egui::Context
                             });
                         }
                         Err(err) => {
-                            let _ = tx.send(NetToUi::AuthError(err.to_string()));
+                            let _ = tx.send(NetToUi::AuthError {
+                                email: email.clone(),
+                                message: err.to_string(),
+                            });
                             ctx.request_repaint();
                         }
                     }
@@ -21138,6 +21703,133 @@ fn format_disconnect_notification(char_name: &str, detail: &str) -> (String, Str
     ("Disconnected".to_owned(), body)
 }
 
+/// Short label for an account: the part of the email before `@`.
+fn account_email_short_label(email: &str) -> String {
+    let email = email.trim();
+    if email.is_empty() {
+        String::new()
+    } else {
+        email.split('@').next().unwrap_or(email).to_owned()
+    }
+}
+
+fn account_tab_label(account: &SavedAccount) -> String {
+    let email = account.email.trim();
+    if email.is_empty() {
+        "New account".to_owned()
+    } else {
+        account_email_short_label(email)
+    }
+}
+
+/// What clicking an account tab does.
+#[derive(Debug, PartialEq, Eq)]
+enum AccountTabStep {
+    /// Nothing happens: the tab is already the one on screen, or it is gone.
+    Nothing,
+    /// A live character tab of that account exists; switch to it.
+    SwitchLive(usize),
+    /// No live tab of that account; show its login form.
+    OpenForm(usize),
+}
+
+/// Decides what clicking account tab `idx` does. A live character tab is found by the
+/// account email it carries, so a tab that carries the wrong account is not found and the
+/// click opens the form instead.
+fn account_tab_step(
+    accounts: &[SavedAccount],
+    active_account_idx: usize,
+    live_tab_accounts: &[String],
+    idx: usize,
+) -> AccountTabStep {
+    if idx == active_account_idx {
+        return AccountTabStep::Nothing;
+    }
+    let Some(email) = accounts.get(idx).map(|account| account.email.trim()) else {
+        return AccountTabStep::Nothing;
+    };
+    if let Some(live_idx) = live_tab_accounts.iter().position(|tab| {
+        !email.is_empty() && tab.trim().eq_ignore_ascii_case(email)
+    }) {
+        return AccountTabStep::SwitchLive(live_idx);
+    }
+    AccountTabStep::OpenForm(idx)
+}
+
+/// Background session shown at tab strip position `vis`, or `None` for the live session.
+/// The strip is the background list with the live tab put in at `active_pos`.
+fn bg_index_at(vis: usize, active_pos: usize) -> Option<usize> {
+    match vis.cmp(&active_pos) {
+        std::cmp::Ordering::Less => Some(vis),
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Greater => Some(vis - 1),
+    }
+}
+
+/// Tab strip position of background session `bg_idx`.
+fn visible_pos_of_bg(active_pos: usize, bg_idx: usize) -> usize {
+    if bg_idx < active_pos {
+        bg_idx
+    } else {
+        bg_idx + 1
+    }
+}
+
+/// Position in the background list where the session that leaves the stage lands, counted
+/// after background session `removed_idx` was taken out of the way.
+fn bg_insert_pos(active_pos: usize, removed_idx: usize) -> usize {
+    if removed_idx < active_pos {
+        active_pos - 1
+    } else {
+        active_pos
+    }
+}
+
+/// True when the open tabs belong to more than one account, so each label needs the account
+/// name to tell them apart. `current` is the account of the live session.
+fn tabs_span_accounts(current: &str, tab_accounts: &[String]) -> bool {
+    tab_accounts.iter().any(|tab| {
+        let email = tab.trim();
+        !email.is_empty() && !email.eq_ignore_ascii_case(current.trim())
+    })
+}
+
+/// Index of the account to open with at the next start, counted over the accounts that reach
+/// the file. An account the user chose not to remember is not one of them, so it cannot
+/// shift the choice: the first saved account is used instead.
+fn saved_active_index(accounts: &[SavedAccount], selected: usize) -> usize {
+    if accounts.is_empty() {
+        return 0;
+    }
+    let selected = selected.min(accounts.len() - 1);
+    let mut saved = 0;
+    for (idx, account) in accounts.iter().enumerate() {
+        if !account.remember_email {
+            continue;
+        }
+        if idx == selected {
+            return saved;
+        }
+        saved += 1;
+    }
+    0
+}
+
+/// Text for a character tab. When the open tabs belong to more than one account, the
+/// account name comes first so the owner of each tab is clear.
+fn character_tab_label(character: &str, account_email: &str, show_account: bool) -> String {
+    let name = character.replace('|', " ");
+    if !show_account {
+        return name;
+    }
+    let account = account_email_short_label(account_email);
+    if account.is_empty() {
+        name
+    } else {
+        format!("{account} · {name}")
+    }
+}
+
 fn ordered_character_tab_names(
     bg_names: &[&str],
     active_name: Option<&str>,
@@ -22521,6 +23213,23 @@ mod tests {
     }
 
     #[test]
+    fn character_tab_label_shows_the_account_when_tabs_span_accounts() {
+        assert_eq!(
+            character_tab_label("Tactful", "one@example.com", false),
+            "Tactful"
+        );
+        assert_eq!(
+            character_tab_label("Tactful", "one@example.com", true),
+            "one · Tactful"
+        );
+        // A pipe is the wire separator in a character name, not text to show.
+        assert_eq!(
+            character_tab_label("Tactful|Predator", "", true),
+            "Tactful Predator"
+        );
+    }
+
+    #[test]
     fn ordered_character_tab_names_places_active_at_tab_pos() {
         let bg = ["Bree", "Cinder"];
         assert_eq!(
@@ -22890,5 +23599,159 @@ mod tests {
         assert!(!chat_line_is_ignored(&ignore, other_sender, &plain, "Aureus"));
 
         assert!(!chat_line_is_ignored(&[], main_chat, &plain, "Aureus"));
+    }
+
+    fn saved_account(email: &str, remember: bool) -> SavedAccount {
+        SavedAccount {
+            email: email.to_owned(),
+            remember_email: remember,
+            ..SavedAccount::default()
+        }
+    }
+
+    /// Tab strip content for a background list and the live tab placed at `active_pos`.
+    fn strip_with_live(bg: &[char], active_pos: usize, live: char) -> Vec<char> {
+        let mut out = bg.to_vec();
+        out.insert(active_pos.min(out.len()), live);
+        out
+    }
+
+    #[test]
+    fn clicking_an_account_tab_switches_to_a_live_tab_or_opens_its_form() {
+        let accounts = vec![
+            saved_account("one@example.com", true),
+            saved_account("second@example.com", true),
+            saved_account("", true),
+        ];
+        // The account on screen ignores the click.
+        assert_eq!(
+            account_tab_step(&accounts, 0, &["one@example.com".to_owned()], 0),
+            AccountTabStep::Nothing
+        );
+        // A live character tab of that account: switch to it and leave the form alone.
+        assert_eq!(
+            account_tab_step(&accounts, 0, &["second@example.com".to_owned()], 1),
+            AccountTabStep::SwitchLive(0)
+        );
+        // No live tab of that account: show the form of the tab that was clicked.
+        assert_eq!(
+            account_tab_step(&accounts, 0, &["second@example.com".to_owned()], 2),
+            AccountTabStep::OpenForm(2)
+        );
+        // An index past the list, such as a tab that just closed, does nothing.
+        assert_eq!(
+            account_tab_step(&accounts, 0, &[], 9),
+            AccountTabStep::Nothing
+        );
+    }
+
+    #[test]
+    fn a_live_tab_is_found_by_the_account_it_carries() {
+        let accounts = vec![
+            saved_account("one@example.com", true),
+            saved_account("second@example.com", true),
+        ];
+        // Spelling of the same account does not lose the tab.
+        assert_eq!(
+            account_tab_step(&accounts, 0, &[" Second@Example.com ".to_owned()], 1),
+            AccountTabStep::SwitchLive(0)
+        );
+        // A tab that carries another account is not taken for this one, so the click opens
+        // the form instead of jumping into the wrong session.
+        assert_eq!(
+            account_tab_step(&accounts, 0, &["one@example.com".to_owned()], 1),
+            AccountTabStep::OpenForm(1)
+        );
+        // A tab with no account behind it never matches a named account.
+        assert_eq!(
+            account_tab_step(&accounts, 0, &[String::new()], 1),
+            AccountTabStep::OpenForm(1)
+        );
+    }
+
+    #[test]
+    fn a_tab_switch_keeps_the_strip_order() {
+        let live = 'L';
+        for len in 1..4_usize {
+            for active_pos in 0..=len {
+                let bg: Vec<char> = (0..len).map(|i| (b'a' + i as u8) as char).collect();
+                let before = strip_with_live(&bg, active_pos, live);
+                for clicked in 0..len {
+                    // As the client does it: take the clicked tab out, put the live tab where
+                    // it stood, and make the clicked tab the live one.
+                    let target_vis = visible_pos_of_bg(active_pos, clicked);
+                    let mut next = bg.clone();
+                    let target = next.remove(clicked);
+                    let insert = bg_insert_pos(active_pos, clicked);
+                    next.insert(insert.min(next.len()), live);
+                    let after = strip_with_live(&next, target_vis, target);
+                    assert_eq!(
+                        before, after,
+                        "tab order changed: {len} tabs, live at {active_pos}, clicked {clicked}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_strip_position_maps_to_one_session() {
+        for active_pos in 0..4_usize {
+            for bg_idx in 0..3_usize {
+                let vis = visible_pos_of_bg(active_pos, bg_idx);
+                assert_eq!(bg_index_at(vis, active_pos), Some(bg_idx));
+            }
+            // The live position itself is the live session, never a background one.
+            assert_eq!(bg_index_at(active_pos, active_pos), None);
+        }
+    }
+
+    #[test]
+    fn the_tab_saved_for_the_next_start_is_the_one_on_screen() {
+        let accounts = vec![
+            saved_account("one@example.com", true),
+            saved_account("second@example.com", true),
+            saved_account("third@example.com", true),
+        ];
+        assert_eq!(saved_active_index(&accounts, 0), 0);
+        assert_eq!(saved_active_index(&accounts, 2), 2);
+        // An index past the list, such as a tab that just closed, keeps the last account.
+        assert_eq!(saved_active_index(&accounts, 9), 2);
+
+        // An account the user chose not to remember never reaches the file, so it cannot
+        // shift the saved choice: the first account that is saved is used instead.
+        let mixed = vec![
+            saved_account("one@example.com", true),
+            saved_account("private@example.com", false),
+            saved_account("third@example.com", true),
+        ];
+        assert_eq!(saved_active_index(&mixed, 0), 0);
+        assert_eq!(saved_active_index(&mixed, 1), 0);
+        assert_eq!(saved_active_index(&mixed, 2), 1);
+
+        // A blank new account tab saves nothing.
+        assert_eq!(saved_active_index(&[saved_account("", true)], 0), 0);
+        assert_eq!(saved_active_index(&[], 3), 0);
+    }
+
+    #[test]
+    fn tabs_on_two_accounts_get_the_account_in_their_labels() {
+        // The live session is on "second" and the background tab is on "one"; the labels
+        // must tell them apart.
+        let background = vec!["one@example.com".to_owned()];
+        assert!(tabs_span_accounts("second@example.com", &background));
+        assert_eq!(
+            character_tab_label("DemoOne", "one@example.com", true),
+            "one · DemoOne"
+        );
+        // Tabs of one account only keep plain names, whatever the spelling or blanks.
+        assert!(!tabs_span_accounts(
+            "one@example.com",
+            &["one@example.com".to_owned(), " One@Example.com ".to_owned()]
+        ));
+        assert_eq!(
+            character_tab_label("DemoOne", "one@example.com", false),
+            "DemoOne"
+        );
     }
 }

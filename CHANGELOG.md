@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A character tab that goes to the background keeps the account it was opened on. Before this, it took the name of the account you switched to, so the tab showed the wrong account.
+- The small `x` that closes a character tab stays next to its tab. Before this, a narrow window could push the `x` to the next line, away from the tab it closes.
+- The account tab you click is saved at once, even when that account has no saved password and no login starts. Before this, the tab you picked was forgotten at the next start unless a login had begun.
+- Two client windows no longer overwrite each other's saved accounts. A save now locks `config.ini.lock`, reads the file, and keeps the accounts the other window wrote. The account to start with is stored by email instead of by list position. The lock file appears next to `config.ini` and can stay there.
+
+### Added
+
+- Saved accounts: the client keeps a list of Furcadia accounts, each with its own email, password, "Remember password", "Log in automatically" and last character. The login screen and the character picker show one tab per account, with `+ Account` to add one and `x` to forget one.
+- The in-game view shows the account tabs above the character tabs when two or more accounts are saved. Choosing an account with a live character switches to it; choosing one without keeps the current character connected and opens that account's character list.
+- Character tabs show the account name (the part of the email before `@`) when the open tabs belong to more than one account, so the owner of each tab is clear. With one account the labels stay plain.
+- A developer switch, `FURC_DEMO_IN_GAME=1`, opens the game view with three fake characters over two accounts. It opens no connection, so the in-game account row and tab switching can be checked without a Furcadia login.
+
+### Changed
+
+- `config.ini` stores accounts as `account.email=`, `account.password=`, `account.character=`, `account.remember_password=` and `account.auto_login=`, plus `active_account=`. An existing single-login `config.ini` upgrades to a one-account list on first start.
+- "Remember my email address" is now a choice for each account, and it is on by default. With it off, that account is not written to `config.ini` at all, so its email and password stay in memory until the client closes. A saved account keeps its email because the email names its tab; only the password follows "Remember password".
+- Shared settings snapshots now leave out the whole account list instead of one password.
+- The tab rules are now small functions with tests: which tab an account click opens, where a tab lands when another one goes to the background, whether labels show the account name, and which account is saved for the next start. A wrong label or a lost tab now fails a test, without a live client.
+
 ## [3.3.0] - 2026-12-13
 
 ### Added
