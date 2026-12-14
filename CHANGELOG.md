@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A character tab that does not fit the rest of its row now drops to the next row with its `x`, instead of running past the panel edge where the `x` was cut off and could not be clicked. A name too long for one row is shortened with `...`, and the account name is kept, so a narrow window still shows whose tab it is.
 - A character tab that goes to the background keeps the account it was opened on. Before this, it took the name of the account you switched to, so the tab showed the wrong account.
 - The small `x` that closes a character tab stays next to its tab. Before this, a narrow window could push the `x` to the next line, away from the tab it closes.
 - The account tab you click is saved at once, even when that account has no saved password and no login starts. Before this, the tab you picked was forgotten at the next start unless a login had begun.
@@ -16,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The window has no desktop title bar. The account tabs sit at the very top, like browser tabs, and the strip next to them drags the window; a double-click maximises it. The client draws its own minimise, maximise and close buttons on the right of that strip.
+- The window edges resize it. A window without a desktop frame keeps no border, so the client adds thin resize strips of its own.
+- A setting, "Use the desktop title bar", in the window behaviour section of Settings. It is off by default, which keeps the borderless top strip. Turn it on when a window without a frame cannot be moved or resized on your desktop, then restart the client. It is saved as `window_title_bar=true` in `config.ini`.
 - Saved accounts: the client keeps a list of Furcadia accounts, each with its own email, password, "Remember password", "Log in automatically" and last character. The login screen and the character picker show one tab per account, with `+ Account` to add one and `x` to forget one.
 - The in-game view shows the account tabs above the character tabs when two or more accounts are saved. Choosing an account with a live character switches to it; choosing one without keeps the current character connected and opens that account's character list.
 - Character tabs show the account name (the part of the email before `@`) when the open tabs belong to more than one account, so the owner of each tab is clear. With one account the labels stay plain.
@@ -25,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `config.ini` stores accounts as `account.email=`, `account.password=`, `account.character=`, `account.remember_password=` and `account.auto_login=`, plus `active_account=`. An existing single-login `config.ini` upgrades to a one-account list on first start.
 - "Remember my email address" is now a choice for each account, and it is on by default. With it off, that account is not written to `config.ini` at all, so its email and password stay in memory until the client closes. A saved account keeps its email because the email names its tab; only the password follows "Remember password".
+- The account tabs moved out of the side panel and out of the top of the login and character screens into the window strip, so they look the same on every screen. In the game view, clicking the account that owns a live character still switches to that character.
+- The character tabs moved out of the in-game side panel into the same window strip, on the line under the account tabs, with their `x` on each tab. The whole tab row now sits at the very top of the window, like browser tabs. The rows are packed from measured tab widths, so a tab and its `x` never leave the strip.
 - Shared settings snapshots now leave out the whole account list instead of one password.
 - The tab rules are now small functions with tests: which tab an account click opens, where a tab lands when another one goes to the background, whether labels show the account name, and which account is saved for the next start. A wrong label or a lost tab now fails a test, without a live client.
 

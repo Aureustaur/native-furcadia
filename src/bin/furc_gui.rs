@@ -2504,6 +2504,12 @@ struct FurcadiaApp {
     window_width: u16,
     window_height: u16,
     window_maximized: bool,
+    /// Setting: use the desktop title bar. Saved at once, and applied when the client
+    /// starts, because a window cannot gain or lose its frame while it runs.
+    window_title_bar: bool,
+    /// What the window was created with. The top strip draws its own drag area and window
+    /// buttons only when the desktop does not draw them.
+    window_frame_at_start: bool,
     window_geometry_dirty_at: Option<Instant>,
     font_family: String,
     font_size: u16,
@@ -3181,6 +3187,8 @@ impl FurcadiaApp {
             window_width: cfg.window_width,
             window_height: cfg.window_height,
             window_maximized: cfg.window_maximized,
+            window_title_bar: cfg.window_title_bar,
+            window_frame_at_start: cfg.window_title_bar,
             window_geometry_dirty_at: None,
             font_family: cfg.font_family.clone(),
             font_size: cfg.font_size,
@@ -3443,6 +3451,7 @@ impl FurcadiaApp {
             window_width: self.window_width,
             window_height: self.window_height,
             window_maximized: self.window_maximized,
+            window_title_bar: self.window_title_bar,
             character_portraits,
             character_species: self
                 .character_species
@@ -5055,9 +5064,17 @@ impl FurcadiaApp {
         self.save_config();
     }
 
-    fn apply_account_tab_action(&mut self, action: AccountTabAction) {
+    fn apply_account_tab_action(&mut self, action: AccountTabAction, ctx: &egui::Context) {
         match action {
+            // In the game view a live character stays logged in, so an account with a live
+            // tab switches to it. The login and picker screens only change the form.
+            AccountTabAction::Switch(idx) if self.screen == AppScreen::InGame => {
+                self.switch_to_account_tab(idx, ctx)
+            }
             AccountTabAction::Switch(idx) => self.switch_account(idx),
+            AccountTabAction::Add if self.screen == AppScreen::InGame => {
+                self.open_new_account_in_picker(ctx)
+            }
             AccountTabAction::Add => self.add_account(),
             AccountTabAction::Forget => self.forget_active_account(),
         }
@@ -5139,22 +5156,477 @@ impl FurcadiaApp {
         Vec2::splat(side)
     }
 
+    /// Slack added to a measured tab pair. The drawn button adds a frame the text metrics
+    /// do not count, and it grows with the font size, so a bare measurement lets a pair run
+    /// past the panel edge instead of wrapping.
+    const TAB_PAIR_MARGIN: f32 = 8.0;
+
     /// Width of one tab plus its close button, so the two can be laid out as a single item
     /// and a wrapped tab strip cannot move the close button away from its tab. It counts
     /// the real text width and the real padding, so two short tabs still share a row when
     /// they fit.
     fn tab_pair_width(ui: &egui::Ui, label: &str, font: &FontId) -> f32 {
-        let text_w = ui.fonts(|f| {
-            f.layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE)
+        Self::text_width(ui, label, font) + Self::tab_pair_overhead(ui)
+    }
+
+    /// Width of `text` in `font`, with no padding.
+    fn text_width(ui: &egui::Ui, text: &str, font: &FontId) -> f32 {
+        ui.fonts(|f| {
+            f.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
                 .size()
                 .x
-        });
-        let pad_x = ui.spacing().button_padding.x;
-        text_w
-            + 2.0 * pad_x
+        })
+    }
+
+    /// What a tab pair takes around its text: padding, the gap to the close button, the
+    /// close button and the safety margin.
+    fn tab_pair_overhead(ui: &egui::Ui) -> f32 {
+        2.0 * ui.spacing().button_padding.x
             + ui.spacing().item_spacing.x
             + Self::char_tab_close_size(ui).x
-            + 1.0
+            + Self::TAB_PAIR_MARGIN
+    }
+
+    /// Fits a character tab label into `max_w`. An account name longer than the tab is cut
+    /// short and the rest is left for the character name, so a narrow window still shows
+    /// whose tab it is.
+    fn fit_character_tab_label(ui: &egui::Ui, label: &str, font: &FontId, max_w: f32) -> String {
+        if Self::tab_pair_width(ui, label, font) <= max_w {
+            return label.to_owned();
+        }
+        let room = (max_w - Self::tab_pair_overhead(ui)).max(1.0);
+        if let Some((account, name)) = label.split_once(" \u{00b7} ") {
+            // The account name gets at most 55% of the room.
+            let account = Self::fitted_label(account, room * 0.55, |s| Self::text_width(ui, s, font));
+            let head = format!("{account} \u{00b7} ");
+            let head_w = Self::text_width(ui, &head, font);
+            let name = Self::fitted_label(name, (room - head_w).max(1.0), |s| {
+                Self::text_width(ui, s, font)
+            });
+            return format!("{head}{name}");
+        }
+        Self::fitted_label(label, room, |s| Self::text_width(ui, s, font))
+    }
+
+    /// Width of a label drawn as a plain button, with no close button next to it.
+    fn button_label_width(ui: &egui::Ui, label: &str, font: &FontId) -> f32 {
+        Self::text_width(ui, label, font)
+            + 2.0 * ui.spacing().button_padding.x
+            + Self::TAB_PAIR_MARGIN
+    }
+
+    /// Shortens a label with an ellipsis until `measure` says it fits `max_w`. A name too
+    /// long for a narrow window is cut, not pushed out of the panel.
+    fn fitted_label(label: &str, max_w: f32, measure: impl Fn(&str) -> f32) -> String {
+        if measure(label) <= max_w {
+            return label.to_owned();
+        }
+        let mut chars: Vec<char> = label.chars().collect();
+        while !chars.is_empty() {
+            chars.pop();
+            let candidate: String = chars.iter().collect::<String>() + "\u{2026}";
+            if measure(&candidate) <= max_w {
+                return candidate;
+            }
+        }
+        "\u{2026}".to_owned()
+    }
+
+    /// The character tabs: one per logged-in character, with the live one in its place in
+    /// the row. Each tab keeps its own close button, and a tab that does not fit the rest of
+    /// its row moves down with that button. Used by the top strip, next to the account tabs.
+    fn render_character_tabs(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, row_w: f32) {
+        if self.bg_sessions.is_empty() {
+            return;
+        }
+        let total_tabs = self.bg_sessions.len() + 1;
+        let active_pos = self.active_char_tab_pos.min(self.bg_sessions.len());
+        let show_account = self.character_tabs_span_accounts(&self.session_account_email);
+        let active_label = character_tab_label(
+            &self.active_character_name(),
+            &self.session_account_email,
+            show_account,
+        );
+        let char_tab_sz = ((self.font_size as f32) - 1.0).clamp(11.0, 18.0).round();
+        let regular = FontId::new(char_tab_sz, self.ui_font_family(false));
+        let bold = FontId::new(char_tab_sz, self.ui_font_family(true));
+        let pad = Vec2::new(4.0, 3.0);
+        let colors = self.colors;
+
+        // What each tab says, the font it uses and how wide the tab plus its close button
+        // is. The rows are packed here, from these widths, so a pair never leaves its row.
+        struct TabItem {
+            vis: usize,
+            bg_idx: Option<usize>,
+            label: String,
+            font: FontId,
+            text: Color32,
+            fill: Color32,
+            width: f32,
+        }
+        let mut items: Vec<TabItem> = Vec::with_capacity(total_tabs);
+        ui.scope(|ui| {
+            ui.spacing_mut().button_padding = pad;
+            for vis in 0..total_tabs {
+                let bg_idx = bg_index_at(vis, active_pos);
+                let (label, unread) = match bg_idx {
+                    None => (active_label.clone(), false),
+                    Some(idx) => {
+                        let bg = &self.bg_sessions[idx];
+                        let mut label =
+                            character_tab_label(&bg.char_name, &bg.account_email, show_account);
+                        if bg.unread_count > 0 {
+                            label = format!("{label} ({})", bg.unread_count);
+                        }
+                        (label, bg.unread_count > 0)
+                    }
+                };
+                let (font, text, fill) = if bg_idx.is_none() {
+                    (bold.clone(), colors.tab_active_text, colors.tab_active_bg)
+                } else if unread {
+                    (bold.clone(), colors.tab_unread_text, colors.tab_unread_bg)
+                } else {
+                    (regular.clone(), colors.tab_inactive_text, colors.tab_inactive_bg)
+                };
+                let label = Self::fit_character_tab_label(ui, &label, &font, row_w);
+                let width = Self::tab_pair_width(ui, &label, &font);
+                items.push(TabItem {
+                    vis,
+                    bg_idx,
+                    label,
+                    font,
+                    text,
+                    fill,
+                    width,
+                });
+            }
+        });
+
+        // Pack the tabs into rows that fit `row_w`. Each row is a whole line of its own, so a
+        // tab and its close button never leave the strip.
+        let spacing = ui.spacing().item_spacing.x;
+        let mut rows: Vec<Vec<usize>> = Vec::new();
+        let mut used = 0.0_f32;
+        for (i, item) in items.iter().enumerate() {
+            if rows.is_empty() || (used > 0.0 && used + item.width > row_w) {
+                rows.push(Vec::new());
+                used = 0.0;
+            }
+            rows.last_mut().expect("a row to push to").push(i);
+            used += item.width + spacing;
+        }
+
+        let mut switch_to: Option<usize> = None;
+        let mut close_bg: Option<usize> = None;
+        let mut close_active = false;
+        let mut tab_rects: Vec<(usize, Rect)> = Vec::with_capacity(total_tabs);
+        for row in rows {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().button_padding = pad;
+                for &i in &row {
+                    let TabItem {
+                        vis,
+                        bg_idx,
+                        label,
+                        font,
+                        text,
+                        fill,
+                        width,
+                    } = &items[i];
+                    let pair_w = *width;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(pair_w, ui.spacing().interact_size.y),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            let resp = ui.add(
+                                egui::Button::new(
+                                    RichText::new(label).font(font.clone()).color(*text),
+                                )
+                                .fill(*fill)
+                                .rounding(4.0)
+                                .sense(Sense::click_and_drag()),
+                            );
+                            if resp.drag_started() {
+                                self.dragging_char_tab = Some(*vis);
+                            } else if resp.clicked() {
+                                switch_to = *bg_idx;
+                            }
+                            tab_rects.push((*vis, resp.rect));
+                            if ui
+                                .add_sized(
+                                    Self::char_tab_close_size(ui),
+                                    egui::Button::new("\u{00d7}"),
+                                )
+                                .on_hover_text("Disconnect & close this character tab")
+                                .clicked()
+                            {
+                                match bg_idx {
+                                    Some(idx) => close_bg = Some(*idx),
+                                    None => close_active = true,
+                                }
+                            }
+                        },
+                    );
+                }
+            });
+        }
+
+        if !ui.input(|i| i.pointer.any_down()) {
+            self.dragging_char_tab = None;
+        } else if let (Some(from_vis), Some(pos)) =
+            (self.dragging_char_tab, ui.input(|i| i.pointer.interact_pos()))
+        {
+            if let Some(&(to_vis, _)) = tab_rects
+                .iter()
+                .find(|(v, r)| *v != from_vis && r.contains(pos))
+            {
+                self.swap_char_tabs(from_vis, to_vis);
+                self.dragging_char_tab = Some(to_vis);
+            }
+        }
+
+        if close_active {
+            self.close_active_character_tab(ctx);
+        } else if let Some(idx) = close_bg {
+            let sess = self.bg_sessions.remove(idx);
+            let _ = sess.to_net.send(UiToNet::Disconnect);
+            let removed_vis = if idx < active_pos { idx } else { idx + 1 };
+            if removed_vis < self.active_char_tab_pos {
+                self.active_char_tab_pos = self.active_char_tab_pos.saturating_sub(1);
+            }
+            self.active_char_tab_pos = self.active_char_tab_pos.min(self.bg_sessions.len());
+        } else if let Some(idx) = switch_to {
+            self.switch_to_bg_session(idx, ctx);
+        }
+    }
+
+    /// One of the window buttons in the top strip. Its mark is drawn with lines, because the
+    /// bundled fonts have no symbol for it.
+    fn window_button(ui: &mut egui::Ui, tooltip: &str, mark: WindowMark) -> bool {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(22.0, 18.0), egui::Sense::click());
+        if resp.hovered() {
+            ui.painter()
+                .rect_filled(rect, 3.0, Color32::from_rgb(62, 46, 92));
+        }
+        let c = rect.center();
+        let stroke = Stroke::new(1.4_f32, Color32::from_rgb(224, 210, 176));
+        match mark {
+            WindowMark::Minimize => {
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(c.x - 5.0, c.y + 4.0),
+                        egui::pos2(c.x + 5.0, c.y + 4.0),
+                    ],
+                    stroke,
+                );
+            }
+            WindowMark::Maximize => {
+                ui.painter().rect_stroke(
+                    egui::Rect::from_center_size(c, Vec2::splat(9.0)),
+                    1.0,
+                    stroke,
+                );
+            }
+            WindowMark::Restore => {
+                ui.painter().rect_stroke(
+                    egui::Rect::from_min_size(egui::pos2(c.x - 5.0, c.y - 3.0), Vec2::splat(8.0)),
+                    1.0,
+                    stroke,
+                );
+                ui.painter().rect_stroke(
+                    egui::Rect::from_min_size(egui::pos2(c.x - 3.0, c.y - 5.0), Vec2::splat(8.0)),
+                    1.0,
+                    stroke,
+                );
+            }
+            WindowMark::Close => {
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(c.x - 4.5, c.y - 4.5),
+                        egui::pos2(c.x + 4.5, c.y + 4.5),
+                    ],
+                    stroke,
+                );
+                ui.painter().line_segment(
+                    [
+                        egui::pos2(c.x + 4.5, c.y - 4.5),
+                        egui::pos2(c.x - 4.5, c.y + 4.5),
+                    ],
+                    stroke,
+                );
+            }
+        }
+        resp.on_hover_text(tooltip).clicked()
+    }
+
+    /// Top strip of the window: the account tabs, the drag area and the window buttons.
+    /// The window has no title bar from the desktop, so this strip replaces it.
+    fn render_window_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("window_bar")
+            .frame(
+                egui::Frame::none()
+                    .fill(BG_PURPLE)
+                    .inner_margin(egui::Margin::symmetric(8.0, 4.0)),
+            )
+            .show(ctx, |ui| {
+                // Measured before anything is drawn, so a wide tab cannot stretch the strip.
+                let bar_w = ui.available_width();
+                if !self.window_frame_at_start {
+                    // Registered before the widgets below, so a tab or a button keeps its
+                    // own clicks and only the empty part of the strip drags the window.
+                    let drag = ui.interact(
+                        ui.max_rect(),
+                        ui.id().with("window_bar_drag"),
+                        egui::Sense::click_and_drag(),
+                    );
+                    if drag.drag_started() {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                    }
+                    if drag.double_clicked() {
+                        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    }
+                }
+                let spacing = ui.spacing().item_spacing.x;
+                let buttons_w = if self.window_frame_at_start {
+                    0.0
+                } else {
+                    3.0 * 22.0 + 2.0 * 4.0
+                };
+                let row_h = ui.spacing().interact_size.y.max(18.0);
+                ui.vertical(|ui| {
+                    // Line one: the account tabs, and the window buttons on the right.
+                    let tabs_w = (bar_w - buttons_w - spacing).max(60.0);
+                    ui.horizontal(|ui| {
+                        let tab_row = ui.allocate_ui_with_layout(
+                            Vec2::new(tabs_w, row_h),
+                            egui::Layout::left_to_right(egui::Align::Min),
+                            |ui| {
+                                if let Some(action) = self.render_account_tabs(ui) {
+                                    self.apply_account_tab_action(action, ctx);
+                                }
+                            },
+                        );
+                        if !self.window_frame_at_start {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(buttons_w, tab_row.response.rect.height().max(18.0)),
+                                egui::Layout::right_to_left(egui::Align::Min),
+                                |ui| self.window_buttons(ui, ctx),
+                            );
+                        }
+                    });
+                    // Lines below: the character tabs, side by side under the account tabs.
+                    if self.screen == AppScreen::InGame && !self.bg_sessions.is_empty() {
+                        ui.separator();
+                        self.render_character_tabs(ui, ctx, bar_w);
+                    }
+                });
+            });
+    }
+
+    /// Minimise, maximise and close, drawn on the right of the top strip. The client draws
+    /// them only when the desktop draws no title bar of its own.
+    fn window_buttons(&self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui.spacing_mut().item_spacing.x = 4.0;
+            if Self::window_button(ui, "Close the client", WindowMark::Close) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+            let (mark, tip) = if maximized {
+                (WindowMark::Restore, "Restore the window")
+            } else {
+                (WindowMark::Maximize, "Maximise the window")
+            };
+            if Self::window_button(ui, tip, mark) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            }
+        if Self::window_button(ui, "Minimise the window", WindowMark::Minimize) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+    }
+
+    /// Thin strips on the window edges. A window with no desktop frame keeps no resize
+    /// border, so these give it back.
+    fn render_resize_edges(&self, ctx: &egui::Context) {
+        if self.window_frame_at_start {
+            return;
+        }
+        use egui::{CursorIcon, ResizeDirection};
+        egui::Area::new(egui::Id::new("window_resize_edges"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::Pos2::ZERO)
+            .show(ctx, |ui| {
+                let screen = ctx.screen_rect();
+                let edge = 5.0;
+                let corner = 8.0;
+                let (l, r, t, b) = (
+                    screen.left(),
+                    screen.right(),
+                    screen.top(),
+                    screen.bottom(),
+                );
+                let zones = [
+                    (
+                        egui::Rect::from_min_max(
+                            egui::pos2(l, t + corner),
+                            egui::pos2(l + edge, b - corner),
+                        ),
+                        ResizeDirection::West,
+                        CursorIcon::ResizeHorizontal,
+                    ),
+                    (
+                        egui::Rect::from_min_max(
+                            egui::pos2(r - edge, t + corner),
+                            egui::pos2(r, b - corner),
+                        ),
+                        ResizeDirection::East,
+                        CursorIcon::ResizeHorizontal,
+                    ),
+                    (
+                        egui::Rect::from_min_max(
+                            egui::pos2(l + corner, t),
+                            egui::pos2(r - corner, t + edge),
+                        ),
+                        ResizeDirection::North,
+                        CursorIcon::ResizeVertical,
+                    ),
+                    (
+                        egui::Rect::from_min_max(
+                            egui::pos2(l + corner, b - edge),
+                            egui::pos2(r - corner, b),
+                        ),
+                        ResizeDirection::South,
+                        CursorIcon::ResizeVertical,
+                    ),
+                    (
+                        egui::Rect::from_min_max(egui::pos2(l, b - corner), egui::pos2(l + corner, b)),
+                        ResizeDirection::SouthWest,
+                        CursorIcon::ResizeNeSw,
+                    ),
+                    (
+                        egui::Rect::from_min_max(
+                            egui::pos2(r - corner, b - corner),
+                            egui::pos2(r, b),
+                        ),
+                        ResizeDirection::SouthEast,
+                        CursorIcon::ResizeNwSe,
+                    ),
+                ];
+                for (idx, (rect, direction, cursor)) in zones.into_iter().enumerate() {
+                    let resp = ui.interact(
+                        rect,
+                        ui.id().with(("window_resize", idx)),
+                        egui::Sense::click_and_drag(),
+                    );
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(cursor);
+                    }
+                    if resp.drag_started() {
+                        ui.ctx()
+                            .send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+                    }
+                }
+            });
     }
 
     /// One tab per saved account, plus buttons to add an account and to forget the
@@ -5193,8 +5665,13 @@ impl FurcadiaApp {
                 } else {
                     account.email.trim().to_owned()
                 };
+                let label = Self::fitted_label(
+                    &account_tab_label(account),
+                    ui.max_rect().width(),
+                    |s| Self::button_label_width(ui, s, &FontId::proportional(12.0)),
+                );
                 if ui
-                    .selectable_label(selected, RichText::new(account_tab_label(account)).size(12.0))
+                    .selectable_label(selected, RichText::new(label).size(12.0))
                     .on_hover_text(hover)
                     .clicked()
                     && !selected
@@ -9444,6 +9921,9 @@ impl eframe::App for FurcadiaApp {
         }
         self.settings_was_open = self.show_settings_tab;
 
+        self.render_window_bar(ctx);
+        self.render_resize_edges(ctx);
+
         match self.screen {
             AppScreen::Login => self.render_login_screen(ctx),
             AppScreen::CharacterSelect => self.render_character_select_screen(ctx),
@@ -10838,6 +11318,18 @@ impl FurcadiaApp {
             if ui.checkbox(&mut self.pounce_detached, "Detach Pounce into separate window").changed() { self.save_config(); }
             if ui.checkbox(&mut self.minimize_to_tray, "Minimize to tray/panel").changed() { self.save_config(); }
             if ui.checkbox(&mut self.close_to_tray, "Close button minimizes instead of quitting").changed() { self.save_config(); }
+            if ui
+                .checkbox(
+                    &mut self.window_title_bar,
+                    "Use the desktop title bar (applies after a restart)",
+                )
+                .on_hover_text(
+                    "Off: the client draws its own top strip, which carries the account tabs. Turn this on if this window cannot be moved or resized on your desktop.",
+                )
+                .changed()
+            {
+                self.save_config();
+            }
             if (self.minimize_to_tray || self.close_to_tray) && self.is_wayland {
                 ui.label(
                     RichText::new("Running on pure Wayland without XWayland; minimize/hide-to-tray falls back to taskbar minimize.")
@@ -11260,7 +11752,9 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                 }
             }
             let current_font = FontId::proportional(12.0);
-            let pair_w = Self::tab_pair_width(ui, current_tab_label, &current_font);
+            let row_w = ui.max_rect().width();
+            let fitted = Self::fit_character_tab_label(ui, current_tab_label, &current_font, row_w);
+            let pair_w = Self::tab_pair_width(ui, &fitted, &current_font);
             // The current tab and its "×" are one item, so wrapping cannot split them.
             ui.allocate_ui_with_layout(
                 Vec2::new(pair_w, ui.spacing().interact_size.y),
@@ -11268,7 +11762,7 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                 |ui| {
                     let _ = ui.selectable_label(
                         true,
-                        RichText::new(current_tab_label).size(12.0).strong(),
+                        RichText::new(&fitted).size(12.0).strong(),
                     );
                     if ui
                         .add_sized(
@@ -11290,13 +11784,6 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
     }
 
     fn render_login_screen(&mut self, ctx: &egui::Context) {
-        egui::TopBottomPanel::top("login_account_tabs")
-            .frame(egui::Frame::none().fill(BG_PURPLE).inner_margin(8.0))
-            .show(ctx, |ui| {
-                if let Some(action) = self.render_account_tabs(ui) {
-                    self.apply_account_tab_action(action);
-                }
-            });
         if !self.bg_sessions.is_empty() {
             egui::TopBottomPanel::top("login_tab_bar")
                 .frame(egui::Frame::none().fill(BG_PURPLE).inner_margin(8.0))
@@ -11466,9 +11953,6 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
             .frame(egui::Frame::none().fill(BG_PURPLE).inner_margin(8.0))
             .show(ctx, |ui| {
                 self.render_bg_session_tab_bar(ui, ctx, "New Char (+Char Tab)");
-                if let Some(action) = self.render_account_tabs(ui) {
-                    self.apply_account_tab_action(action);
-                }
             });
 
         egui::CentralPanel::default()
@@ -12552,159 +13036,6 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                     }
                 });
 
-                // Account tabs sit above the character tabs, like browser window tabs.
-                if self.accounts.len() > 1 {
-                    ui.add_space(3.0);
-                    ui.scope(|ui| {
-                        ui.spacing_mut().button_padding = Vec2::new(6.0, 2.0);
-                        if let Some(action) = self.render_account_tabs(ui) {
-                            match action {
-                                AccountTabAction::Switch(idx) => {
-                                    self.switch_to_account_tab(idx, ctx)
-                                }
-                                AccountTabAction::Add => self.open_new_account_in_picker(ctx),
-                                AccountTabAction::Forget => self.forget_active_account(),
-                            }
-                        }
-                    });
-                }
-
-                // Multi-character in-window session tabs (fixed order on click; drag to reorder)
-                if !self.bg_sessions.is_empty() {
-                    ui.add_space(3.0);
-                    let total_tabs = self.bg_sessions.len() + 1;
-                    let active_pos = self.active_char_tab_pos.min(self.bg_sessions.len());
-                    let active_name = self.active_character_name();
-                    let show_account =
-                        self.character_tabs_span_accounts(&self.session_account_email);
-                    let active_label = character_tab_label(
-                        &active_name,
-                        &self.session_account_email,
-                        show_account,
-                    );
-                    let mut switch_to: Option<usize> = None;
-                    let mut close_bg: Option<usize> = None;
-                    let mut close_active = false;
-                    let mut tab_rects: Vec<(usize, Rect)> = Vec::with_capacity(total_tabs);
-
-                    let char_tab_sz = ((self.font_size as f32) - 1.0).clamp(11.0, 18.0).round();
-                    let char_tab_regular = FontId::new(char_tab_sz, self.ui_font_family(false));
-                    let char_tab_bold = FontId::new(char_tab_sz, self.ui_font_family(true));
-
-                    ui.scope(|ui| {
-                        ui.spacing_mut().button_padding = Vec2::new(4.0, 3.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for vis in 0..total_tabs {
-                                let is_active = vis == active_pos;
-                                // Background tabs sit on either side of the active one.
-                                let bg_idx = bg_index_at(vis, active_pos);
-                                let (lbl, unread) = match bg_idx {
-                                    None => (active_label.clone(), false),
-                                    Some(idx) => {
-                                        let bg = &self.bg_sessions[idx];
-                                        let mut lbl = character_tab_label(
-                                            &bg.char_name,
-                                            &bg.account_email,
-                                            show_account,
-                                        );
-                                        if bg.unread_count > 0 {
-                                            lbl = format!("{lbl} ({})", bg.unread_count);
-                                        }
-                                        (lbl, bg.unread_count > 0)
-                                    }
-                                };
-                                let (font_id, text_color, fill) = if is_active {
-                                    (
-                                        char_tab_bold.clone(),
-                                        self.colors.tab_active_text,
-                                        self.colors.tab_active_bg,
-                                    )
-                                } else if unread {
-                                    (
-                                        char_tab_bold.clone(),
-                                        self.colors.tab_unread_text,
-                                        self.colors.tab_unread_bg,
-                                    )
-                                } else {
-                                    (
-                                        char_tab_regular.clone(),
-                                        self.colors.tab_inactive_text,
-                                        self.colors.tab_inactive_bg,
-                                    )
-                                };
-                                // The tab and its close button are one item, so a wrapped
-                                // row cannot put the close button away from its tab.
-                                let pair_w = Self::tab_pair_width(ui, &lbl, &font_id);
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(pair_w, ui.spacing().interact_size.y),
-                                    egui::Layout::left_to_right(egui::Align::Center),
-                                    |ui| {
-                                        let resp = ui.add(
-                                            egui::Button::new(
-                                                RichText::new(&lbl)
-                                                    .font(font_id.clone())
-                                                    .color(text_color),
-                                            )
-                                            .fill(fill)
-                                            .rounding(4.0)
-                                            .sense(Sense::click_and_drag()),
-                                        );
-                                        if resp.drag_started() {
-                                            self.dragging_char_tab = Some(vis);
-                                        } else if resp.clicked() {
-                                            switch_to = bg_idx;
-                                        }
-                                        tab_rects.push((vis, resp.rect));
-                                        if ui
-                                            .add_sized(
-                                                Self::char_tab_close_size(ui),
-                                                egui::Button::new("\u{00d7}"),
-                                            )
-                                            .on_hover_text(
-                                                "Disconnect & close this character tab",
-                                            )
-                                            .clicked()
-                                        {
-                                            match bg_idx {
-                                                Some(idx) => close_bg = Some(idx),
-                                                None => close_active = true,
-                                            }
-                                        }
-                                    },
-                                );
-                            }
-                        });
-                    });
-
-                    if !ui.input(|i| i.pointer.any_down()) {
-                        self.dragging_char_tab = None;
-                    } else if let (Some(from_vis), Some(pos)) =
-                        (self.dragging_char_tab, ui.input(|i| i.pointer.interact_pos()))
-                    {
-                        if let Some(&(to_vis, _)) = tab_rects
-                            .iter()
-                            .find(|(v, r)| *v != from_vis && r.contains(pos))
-                        {
-                            self.swap_char_tabs(from_vis, to_vis);
-                            self.dragging_char_tab = Some(to_vis);
-                        }
-                    }
-
-                    if close_active {
-                        self.close_active_character_tab(ctx);
-                    } else if let Some(idx) = close_bg {
-                        let sess = self.bg_sessions.remove(idx);
-                        let _ = sess.to_net.send(UiToNet::Disconnect);
-                        let removed_vis = if idx < active_pos { idx } else { idx + 1 };
-                        if removed_vis < self.active_char_tab_pos {
-                            self.active_char_tab_pos = self.active_char_tab_pos.saturating_sub(1);
-                        }
-                        self.active_char_tab_pos =
-                            self.active_char_tab_pos.min(self.bg_sessions.len());
-                    } else if let Some(idx) = switch_to {
-                        self.switch_to_bg_session(idx, ctx);
-                    }
-                }
 
                 ui.add_space(4.0);
                 let self_port = self.self_portrait(ctx);
@@ -21661,6 +21992,10 @@ fn main() -> eframe::Result<()> {
             ])
             .with_maximized(startup_cfg.window_maximized)
             .with_title("Furcadia Native Client")
+            // Off by default: the client draws its own top strip with the account tabs and
+            // the window buttons. The setting "Use the desktop title bar" turns this back on
+            // for a desktop where a window without a frame cannot be moved or resized.
+            .with_decorations(startup_cfg.window_title_bar)
             // Wayland gets the window icon from the matching desktop entry,
             // since its backend ignores per-window icon data.
             .with_app_id("furcadia-native")
@@ -21720,6 +22055,15 @@ fn account_tab_label(account: &SavedAccount) -> String {
     } else {
         account_email_short_label(email)
     }
+}
+
+/// Mark drawn inside a window button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowMark {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
 }
 
 /// What clicking an account tab does.
