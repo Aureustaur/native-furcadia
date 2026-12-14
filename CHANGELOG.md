@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The account tab you click is saved at once, even when that account has no saved password and no login starts. Before this, the tab you picked was forgotten at the next start unless a login had begun.
 - Two client windows no longer overwrite each other's saved accounts. A save now locks `config.ini.lock`, reads the file, and keeps the accounts the other window wrote. The account to start with is stored by email instead of by list position. The lock file appears next to `config.ini` and can stay there.
 
+- The Flatpak crate list (`cargo-sources.json`) is regenerated from `Cargo.lock`, so the offline Flatpak build resolves again after the dependency update.
+
 ### Added
 
 - The window has no desktop title bar. The account tabs sit at the very top, like browser tabs, and the strip next to them drags the window; a double-click maximises it. The client draws its own minimise, maximise and close buttons on the right of that strip.
