@@ -6,7 +6,7 @@
 
   **A fast, standalone native desktop client for exploring Furcadia dreams, trading, roleplaying, and keeping up with the people you know — on Linux, Windows, and macOS, with no Wine required.**
 
-  [![Version: v3.4.0](https://img.shields.io/badge/Version-v3.4.0-success.svg)](https://github.com/Aureustaur/native-furcadia/releases)
+  [![Version: v3.4.1](https://img.shields.io/badge/Version-v3.4.1-success.svg)](https://github.com/Aureustaur/native-furcadia/releases)
   [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0-blue.svg)](LICENSE)
   [![Platform: Linux | Windows | macOS](https://img.shields.io/badge/Platform-Linux_%7C_Windows_%7C_macOS-orange.svg)](#get-the-client)
   [![Stack: Rust | egui](https://img.shields.io/badge/Stack-Rust_%7C_egui-red.svg)](#why-native-furcadia)
@@ -255,6 +255,8 @@ Local configuration is stored at `~/.config/furcadia-native/config.ini` on Linux
 - Because Furcadia's game server uses a legacy/expired TLS certificate, the client displays a clear connection notice in both the GUI and CLI when certificate verification is bypassed for game-server compatibility.
 
 ## Project status
+
+Release 3.4.1 cleans up the top strip. A blank account slot no longer gets a `New account` tab unless it is the one you are filling in, and it is not written to `config.ini`, so the extra tabs do not come back at the next start. The minimise, maximise and close buttons stay at the right edge of the strip, whatever the tabs hold, and the account tabs now use the font size and padding of the character tabs.
 
 Release 3.4.0 moves the whole tab row to the very top of the window, like a browser. The window keeps no desktop title bar, so the account tabs and the character tabs share one strip, and the client draws its own minimise, maximise and close buttons on the right of it. The character tabs sit beside the account tabs when the window has room and move to the lines below when it does not, each with its own `x`. The client also keeps several Furcadia accounts now, one tab each, and two client windows no longer overwrite each other's saved accounts. A new setting, **Use the desktop title bar**, gives a normal framed window back for desktops where the borderless one cannot be dragged or resized.
 

@@ -7,13 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.1] - 2026-12-14
+
 ### Fixed
 
+- The top strip no longer fills with `New account` tabs. A blank account slot gets no tab unless it is the one you are filling in, and it is not written to `config.ini`, so the tabs stay gone after a restart. Before this, every `+ Account` click left an empty tab behind.
 - The minimise, maximise and close buttons stay at the right edge of the top strip. Before this, the tab block took only the width of its tabs, so the buttons sat next to the tabs, near the left side.
+- The account tabs use the font size and padding of the character tabs, so both rows line up.
 
 ### Added
 
 - A CI check, `scripts/check_release_consistency.py`, fails when `packaging/flatpak/cargo-sources.json` no longer matches `Cargo.lock`, or when a release tag does not match the version in `Cargo.toml`. The release workflow runs it before it builds any package.
+
+### Changed
+
+- The rule that a slot needs an email to count as an account now lives in one place, `SavedAccount::has_email` and `SavedAccount::reaches_file`, so the tab strip, the saved list and the start-up index cannot drift apart.
 
 ## [3.4.0] - 2026-12-14
 
