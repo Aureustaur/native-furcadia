@@ -871,7 +871,7 @@ struct SilentTabGlook {
     saw_you_see: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum PlayerMenuAction {
     Look,
     Whisper,
@@ -885,6 +885,26 @@ enum PlayerMenuAction {
     ShareEdit,
     UnshareEdit,
     Raw(&'static str),
+    /// A pre-built Furcadia command from a menu, with the feedback prefix
+    /// shown in chat when it is sent.
+    Command {
+        cmd: String,
+        log: &'static str,
+    },
+}
+
+fn player_menu_item(
+    ui: &mut egui::Ui,
+    label: &str,
+    act: PlayerMenuAction,
+    chosen: &mut Option<PlayerMenuAction>,
+) {
+    if ui
+        .add(egui::Button::new(label).min_size(Vec2::new(146.0, 22.0)))
+        .clicked()
+    {
+        *chosen = Some(act);
+    }
 }
 
 fn render_player_menu_buttons(
@@ -892,18 +912,11 @@ fn render_player_menu_buttons(
     is_self: bool,
     in_pounce: bool,
     pounce_only: bool,
+    target_wire: &str,
 ) -> Option<PlayerMenuAction> {
     let mut chosen = None;
-    let mut item = |ui: &mut egui::Ui, label: &str, act: PlayerMenuAction| {
-        if ui
-            .add(egui::Button::new(label).min_size(Vec2::new(146.0, 22.0)))
-            .clicked()
-        {
-            chosen = Some(act);
-        }
-    };
     if is_self {
-        item(ui, "Look (Self)", PlayerMenuAction::Look);
+        player_menu_item(ui, "Look (Self)", PlayerMenuAction::Look, &mut chosen);
         ui.separator();
         for (label, cmd) in [
             ("Stand", "stand"),
@@ -917,30 +930,54 @@ fn render_player_menu_buttons(
             ("Costume", "costume"),
             ("Eat Cookie", "eat-cookie"),
         ] {
-            item(ui, label, PlayerMenuAction::Raw(cmd));
+            player_menu_item(ui, label, PlayerMenuAction::Raw(cmd), &mut chosen);
         }
     } else if pounce_only {
-        item(ui, "Whisper", PlayerMenuAction::Whisper);
-        item(ui, "Look", PlayerMenuAction::Look);
+        player_menu_item(ui, "Whisper", PlayerMenuAction::Whisper, &mut chosen);
+        player_menu_item(ui, "Look", PlayerMenuAction::Look, &mut chosen);
         ui.separator();
-        item(ui, "Join", PlayerMenuAction::Join);
-        item(ui, "Summon", PlayerMenuAction::Summon);
-        item(ui, "Follow", PlayerMenuAction::Follow);
-        item(ui, "Cuddle", PlayerMenuAction::Cuddle);
+        player_menu_item(ui, "Join", PlayerMenuAction::Join, &mut chosen);
+        player_menu_item(ui, "Summon", PlayerMenuAction::Summon, &mut chosen);
+        player_menu_item(ui, "Follow", PlayerMenuAction::Follow, &mut chosen);
+        player_menu_item(ui, "Cuddle", PlayerMenuAction::Cuddle, &mut chosen);
         ui.separator();
-        item(ui, "Ignore / Unignore", PlayerMenuAction::ToggleIgnore);
-        item(ui, "Remove", PlayerMenuAction::TogglePounce);
+        player_menu_item(
+            ui,
+            "Ignore / Unignore",
+            PlayerMenuAction::ToggleIgnore,
+            &mut chosen,
+        );
+        player_menu_item(ui, "Remove", PlayerMenuAction::TogglePounce, &mut chosen);
     } else {
-        item(ui, "Look", PlayerMenuAction::Look);
-        item(ui, "Whisper", PlayerMenuAction::Whisper);
+        player_menu_item(ui, "Look", PlayerMenuAction::Look, &mut chosen);
+        player_menu_item(ui, "Whisper", PlayerMenuAction::Whisper, &mut chosen);
         ui.separator();
-        item(ui, "Join", PlayerMenuAction::Join);
-        item(ui, "Summon", PlayerMenuAction::Summon);
-        item(ui, "Follow", PlayerMenuAction::Follow);
-        item(ui, "Lead", PlayerMenuAction::Lead);
-        item(ui, "Cuddle", PlayerMenuAction::Cuddle);
+        player_menu_item(ui, "Join", PlayerMenuAction::Join, &mut chosen);
+        player_menu_item(ui, "Summon", PlayerMenuAction::Summon, &mut chosen);
+        player_menu_item(ui, "Follow", PlayerMenuAction::Follow, &mut chosen);
+        player_menu_item(ui, "Lead", PlayerMenuAction::Lead, &mut chosen);
+        player_menu_item(ui, "Cuddle", PlayerMenuAction::Cuddle, &mut chosen);
         ui.separator();
-        item(
+        if !target_wire.is_empty() {
+            ui.menu_button("Gift", |ui| {
+                ui.set_min_width(230.0);
+                let mut anonymous = false;
+                render_gift_menu_contents(
+                    ui,
+                    target_wire,
+                    None,
+                    &mut anonymous,
+                    &mut chosen,
+                    "ctx_gift_scroll",
+                );
+            });
+            ui.menu_button("Trade", |ui| {
+                ui.set_min_width(220.0);
+                render_trade_menu_contents(ui, target_wire, &mut chosen, "ctx_trade_add");
+            });
+            ui.separator();
+        }
+        player_menu_item(
             ui,
             if in_pounce {
                 "Remove from Pounce"
@@ -948,10 +985,21 @@ fn render_player_menu_buttons(
                 "Add to Pounce"
             },
             PlayerMenuAction::TogglePounce,
+            &mut chosen,
         );
-        item(ui, "Ignore / Unignore", PlayerMenuAction::ToggleIgnore);
-        item(ui, "Share Edit", PlayerMenuAction::ShareEdit);
-        item(ui, "Unshare Edit", PlayerMenuAction::UnshareEdit);
+        player_menu_item(
+            ui,
+            "Ignore / Unignore",
+            PlayerMenuAction::ToggleIgnore,
+            &mut chosen,
+        );
+        player_menu_item(ui, "Share Edit", PlayerMenuAction::ShareEdit, &mut chosen);
+        player_menu_item(
+            ui,
+            "Unshare Edit",
+            PlayerMenuAction::UnshareEdit,
+            &mut chosen,
+        );
     }
     chosen
 }
@@ -2451,6 +2499,8 @@ struct FurcadiaApp {
     known_player_cards: HashMap<String, LookedPlayerCard>,
     trade_item_input: String,
     trade_reason_input: String,
+    gift_message_input: String,
+    gift_anonymous: bool,
     pending_glook_target: Option<(String, Instant)>,
     pending_silent_tab_glooks: Vec<SilentTabGlook>,
     recent_portrait_target: Option<(String, Instant)>,
@@ -3142,6 +3192,8 @@ impl FurcadiaApp {
             known_player_cards: HashMap::new(),
             trade_item_input: String::new(),
             trade_reason_input: String::new(),
+            gift_message_input: String::new(),
+            gift_anonymous: false,
             pending_glook_target: None,
             pending_silent_tab_glooks: Vec::new(),
             recent_portrait_target: None,
@@ -9633,8 +9685,51 @@ fn build_trade_command(verb: &str, arg: &str) -> Option<String> {
     }
 }
 
-/// Common Furcadia Secure Trade items grouped for the `Trade -> Add Common Item` submenu.
-const COMMON_TRADE_ITEM_GROUPS: &[(&str, &[(&str, &str)])] = &[
+/// Items for the native `Give` menu (`/give <name> <item>`), grouped as in the
+/// Furcadia command reference (Cookies are handled separately).
+const GIVE_ITEM_GROUPS: &[(&str, &[(&str, &str)])] = &[
+    (
+        "Noms",
+        &[
+            ("Candy", "candy"),
+            ("Candy Cane", "candycane"),
+            ("Carrot", "carrot"),
+            ("Cuppa", "cuppa"),
+            ("Muffin", "muffin"),
+            ("Strawberry", "strawberry"),
+            ("Taco", "taco"),
+            ("Pull Cracker", "pullcracker"),
+        ],
+    ),
+    (
+        "Roses",
+        &[
+            ("Red Rose", "red"),
+            ("Yellow Rose", "yellow"),
+            ("White Rose", "white"),
+            ("Purple Rose", "purple"),
+            ("Black Rose", "black"),
+            ("Bouquet", "bouquet"),
+        ],
+    ),
+    (
+        "Gifts",
+        &[
+            ("Carnival Beads", "beads"),
+            ("Flaming Sword", "flamingsword"),
+            ("Friendship Bracelet", "bracelet"),
+            ("Snug", "snug"),
+            ("Sword", "sword"),
+            ("Valentine", "valentine"),
+            ("Fancy Valentine", "fancyvalentine"),
+            ("Vinca Flower", "vinca"),
+            ("Wand", "wand"),
+        ],
+    ),
+];
+
+/// Tradeable and giftable items grouped for the Secure Trade and Direct Gift menus.
+const TRADE_ITEM_GROUPS: &[(&str, &[(&str, &str)])] = &[
     (
         "Portraits",
         &[
@@ -9643,36 +9738,465 @@ const COMMON_TRADE_ITEM_GROUPS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "Effects",
+        &[("KitterSize", "kittersize"), ("Gloaming", "gloaming")],
+    ),
+    (
         "Wings",
         &[
-            ("Classic Wings", "classicwings"),
-            ("Butterfly Wings", "butterflywings"),
             ("Bat Wings", "batwings"),
+            ("Butterfly Wings", "butterfly-wings"),
+            ("Classic Wings", "classic-wings"),
+            ("Dragonfly Wings", "dragonfly-wings"),
             ("Prime Wings", "primewings"),
             ("Tri-Wings", "triwings"),
         ],
     ),
     (
-        "Gifts & Desctags",
+        "Nobles & Anthros",
         &[
-            ("Kitterdust", "kitterdust"),
+            ("Noble Canine", "noble-canine"),
+            ("Noble Equine", "noble-equine"),
+            ("Noble Feline", "noble-feline"),
+            ("Noble Hyooman", "noble-hyooman"),
+            ("Noble Lapine", "noble-lapine"),
+            ("Noble Musteline", "noble-musteline"),
+            ("Noble Rodent", "noble-rodent"),
+            ("Noble Squirrel", "noble-squirrel"),
+            ("Raccoon", "raccoon"),
+            ("Wyrmme", "wyrmme"),
+        ],
+    ),
+    (
+        "Mythicals",
+        &[
+            ("Angel Cat", "angelcat"),
+            ("Dire Hound", "direhound"),
+            ("Dragon", "dragon"),
+            ("Eagle", "eagle"),
+            ("Fireclaw", "fireclaw"),
+            ("Foxfire", "foxfire"),
+            ("Gargoyle", "gargoyle"),
+            ("Gryffe", "gryffe"),
+            ("Jackalope", "jackalope"),
+            ("Kirin", "kirin"),
+            ("Kitsune", "kitsune"),
+            ("Kitterwing", "kitterwing"),
+            ("Mythical Dragon", "mfdragon"),
+            ("Mythical Gryffe", "mfgryffe"),
+            ("Mythical Unicorn", "mfunicorn"),
+            ("Naga", "naga"),
+            ("Phoenix", "phoenix"),
+            ("Purrwing", "purrwing"),
+            ("Unicorn", "unicorn"),
+        ],
+    ),
+    (
+        "Ferians",
+        &[
+            ("Bruinen", "bruinen"),
+            ("Canen", "canen"),
+            ("Catten", "catten"),
+            ("Chitteren", "chitteren"),
+            ("Foxen", "foxen"),
+            ("Goaten", "goaten"),
+            ("Harten", "harten"),
+            ("Hedgen", "hedgen"),
+            ("Leonen", "leonen"),
+            ("Lynxen", "lynxen"),
+            ("Ottifet", "ottifet"),
+            ("Owlen", "owlen"),
+            ("Wolven", "wolven"),
+            ("Panooki", "panooki"),
+            ("Poneigh", "poneigh"),
+            ("Quacken", "quacken"),
+            ("Rabben", "rabben"),
+            ("Ruffen", "ruffen"),
+            ("Skunken", "skunken"),
+            ("Snowmew", "snowmew"),
+            ("Squeeken", "squeeken"),
+            ("Stoaten", "stoaten"),
+            ("Swoon", "swoon"),
+            ("Tygard", "tygard"),
+            ("Wallaben", "wallaben"),
+        ],
+    ),
+    (
+        "'Lings",
+        &[
+            ("Bearling", "bearling"),
+            ("Catling", "catling"),
+            ("Dragonling", "dragonling"),
+            ("Furling", "furling"),
+            ("Wolfling", "wolfling"),
+        ],
+    ),
+    (
+        "Minkins",
+        &[
+            ("Adorapus", "adorapus"),
+            ("Drakkin", "drakkin"),
+            ("Gryfkin", "gryfkin"),
+            ("Jerbokin", "jerbokin"),
+            ("Kitterkin", "kitterkin"),
+            ("Kitsukin", "kitsukin"),
+            ("Lemurkin", "lemurkin"),
+            ("Ponikin", "ponikin"),
+        ],
+    ),
+    (
+        "Seasonals",
+        &[
+            ("Angelfish", "angelfish"),
+            ("Bat", "bat"),
+            ("Buggie", "buggie"),
+            ("Chinchilla", "chinchilla"),
+            ("Cupig", "cupig"),
+            ("Easter Bunny", "easterbunny"),
+            ("Eco", "eco"),
+            ("Fleek", "fleek"),
+            ("Fleer", "fleer"),
+            ("Flitten", "flitten"),
+            ("Floof", "floof"),
+            ("Flooki", "flooki"),
+            ("Flox", "flox"),
+            ("Fluff", "fluff"),
+            ("Flutterphin", "flutterphin"),
+            ("Flynx", "flynx"),
+            ("Freebee", "freebee"),
+            ("Froggen", "froggen"),
+            ("Ghostie", "ghostie"),
+            ("Kimono", "kimono"),
+            ("Kitterjack", "kitterjack"),
+            ("Kiwi", "kiwi"),
+            ("Leprechaun", "leprechaun"),
+            ("Lichenthrope", "lichenthrope"),
+            ("Lovebird", "lovebird"),
+            ("Lovepuppy", "lovepuppy"),
+            ("Mechakiwi", "mechakiwi"),
+            ("Meowlen", "meowlen"),
+            ("Orchimodo", "orchimodo"),
+            ("Parotu", "parotu"),
+            ("Penguin", "penguin"),
+            ("Pillowen", "pillowen"),
+            ("Pookie", "pookie"),
+            ("Reindeer", "reindeer"),
+            ("Rocketsnayle", "rocketsnayle"),
+            ("Rubbaducky", "rubbaducky"),
+            ("Santapaws", "santapaws"),
+            ("Seahorse", "seahorse"),
+            ("Snayle", "snayle"),
+            ("Snowfurre", "snowfurre"),
+            ("Swenguin", "swenguin"),
+            ("Toaster", "toaster"),
+            ("Toytle", "toytle"),
+            ("Troll", "troll"),
+            ("Turkey", "turkey"),
+            ("Tusker", "tusker"),
+            ("Werewolf", "werewolf"),
+            ("Woolie", "woolie"),
+        ],
+    ),
+    (
+        "Desctags",
+        &[
             ("Bouquet", "bouquet"),
-            ("Red Rose", "red-rose"),
             ("Black Rose", "black-rose"),
-            ("White Rose", "white-rose"),
             ("Purple Rose", "purple-rose"),
+            ("Red Rose", "red-rose"),
+            ("White Rose", "white-rose"),
             ("Yellow Rose", "yellow-rose"),
             ("Flaming Sword", "flaming-sword"),
             ("Sword", "sword"),
             ("Magic Wand", "magic-wand"),
             ("Snug", "snug"),
             ("Friendship Bracelet", "friendship-bracelet"),
+            ("Kitterdust (trade only)", "kitterdust"),
+        ],
+    ),
+    (
+        "Seasonal Desctags",
+        &[
             ("Candy Cane", "candy-cane"),
             ("Valentine", "valentine"),
             ("Fancy Valentine", "valentine-fancy"),
         ],
     ),
 ];
+
+fn build_give_item_command(target_wire: &str, keyword: &str) -> String {
+    format!("give {target_wire} {keyword}")
+}
+
+/// Builds a direct gift command: `gift-<item> <name> [message]`, with a leading `%`
+/// on the message for an anonymous gift.
+fn build_direct_gift_command(
+    target_wire: &str,
+    keyword: &str,
+    message: &str,
+    anonymous: bool,
+) -> String {
+    let keyword = if keyword == "werewolf" {
+        "were"
+    } else {
+        keyword
+    };
+    let message = message.replace(['\r', '\n'], " ");
+    let message = message.trim();
+    if message.is_empty() {
+        format!("gift-{keyword} {target_wire}")
+    } else if anonymous {
+        format!("gift-{keyword} {target_wire} %{message}")
+    } else {
+        format!("gift-{keyword} {target_wire} {message}")
+    }
+}
+
+fn menu_command_button(
+    ui: &mut egui::Ui,
+    label: impl Into<egui::WidgetText>,
+    cmd: String,
+    log: &'static str,
+    action: &mut Option<PlayerMenuAction>,
+) -> bool {
+    if ui.button(label).on_hover_text(format!("`{cmd}`")).clicked() {
+        *action = Some(PlayerMenuAction::Command { cmd, log });
+        ui.close_menu();
+        true
+    } else {
+        false
+    }
+}
+
+fn render_trade_item_buttons(
+    ui: &mut egui::Ui,
+    verb: &str,
+    action: &mut Option<PlayerMenuAction>,
+    id_salt: &str,
+) {
+    egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .max_height(320.0)
+        .show(ui, |ui| {
+            ui.set_min_width(190.0);
+            for (idx, (group_name, items)) in TRADE_ITEM_GROUPS.iter().enumerate() {
+                if idx > 0 {
+                    ui.separator();
+                }
+                ui.label(
+                    RichText::new(*group_name)
+                        .size(11.0)
+                        .strong()
+                        .color(Color32::GRAY),
+                );
+                for (label, keyword) in *items {
+                    let cmd = format!("{verb} {keyword}");
+                    if ui
+                        .button(*label)
+                        .on_hover_text(format!("{label} (`{cmd}`)"))
+                        .clicked()
+                    {
+                        *action = Some(PlayerMenuAction::Command {
+                            cmd,
+                            log: "Trade Sent",
+                        });
+                        ui.close_menu();
+                    }
+                }
+            }
+        });
+}
+
+fn render_trade_menu_contents(
+    ui: &mut egui::Ui,
+    target_wire: &str,
+    action: &mut Option<PlayerMenuAction>,
+    id_salt: &str,
+) {
+    menu_command_button(
+        ui,
+        "Start Trade",
+        format!("trade-start {target_wire}"),
+        "Trade Sent",
+        action,
+    );
+    menu_command_button(
+        ui,
+        "Trade Status",
+        "trade-status".to_owned(),
+        "Trade Sent",
+        action,
+    );
+    ui.separator();
+    let add_salt = format!("{id_salt}_add");
+    ui.menu_button("Add Item", |ui| {
+        ui.set_min_width(200.0);
+        render_trade_item_buttons(ui, "trade-add", action, &add_salt);
+    });
+    let remove_salt = format!("{id_salt}_remove");
+    ui.menu_button("Remove Item", |ui| {
+        ui.set_min_width(200.0);
+        render_trade_item_buttons(ui, "trade-remove", action, &remove_salt);
+    });
+    ui.separator();
+    menu_command_button(
+        ui,
+        RichText::new("Accept Trade").color(Color32::from_rgb(130, 225, 145)),
+        "trade-accept".to_owned(),
+        "Trade Sent",
+        action,
+    );
+    menu_command_button(
+        ui,
+        RichText::new("Reject Trade").color(Color32::from_rgb(240, 195, 115)),
+        "trade-reject".to_owned(),
+        "Trade Sent",
+        action,
+    );
+    menu_command_button(
+        ui,
+        RichText::new("End Trade").color(Color32::from_rgb(235, 130, 130)),
+        "trade-end".to_owned(),
+        "Trade Sent",
+        action,
+    );
+}
+
+fn render_gift_menu_contents(
+    ui: &mut egui::Ui,
+    target_wire: &str,
+    message: Option<&mut String>,
+    anonymous: &mut bool,
+    action: &mut Option<PlayerMenuAction>,
+    id_salt: &str,
+) {
+    let with_message = message.is_some();
+    let mut msg = String::new();
+    if let Some(m) = message {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Message:").size(12.0));
+            ui.add(
+                egui::TextEdit::singleline(m)
+                    .hint_text("optional gift message")
+                    .desired_width(170.0),
+            );
+        });
+        ui.checkbox(anonymous, "Anonymous gift");
+        msg = m.replace(['\r', '\n'], " ");
+        msg = msg.trim().to_owned();
+    }
+    egui::ScrollArea::vertical()
+        .id_salt(id_salt)
+        .max_height(420.0)
+        .show(ui, |ui| {
+            ui.set_min_width(215.0);
+            ui.label(
+                RichText::new("Cookies")
+                    .size(11.0)
+                    .strong()
+                    .color(Color32::GRAY),
+            );
+            for (label, cmd, tip) in [
+                (
+                    "Make Cookie",
+                    "make-cookie",
+                    "Bake a daily cookie for this player",
+                ),
+                (
+                    "Give Cookie",
+                    "give-cookie",
+                    "Give one of your held cookies",
+                ),
+                (
+                    "Make Secret Cookie",
+                    "make-secret",
+                    "Bake a daily cookie silently",
+                ),
+                (
+                    "Give Secret Cookie",
+                    "secret-cookie",
+                    "Give a held cookie silently",
+                ),
+            ] {
+                let full = format!("{cmd} {target_wire}");
+                if ui
+                    .button(label)
+                    .on_hover_text(format!("{tip}\n`{full}`"))
+                    .clicked()
+                {
+                    *action = Some(PlayerMenuAction::Command {
+                        cmd: full,
+                        log: "Cookie Sent",
+                    });
+                    ui.close_menu();
+                }
+            }
+            ui.separator();
+            ui.label(
+                RichText::new("Give Desctag")
+                    .size(11.0)
+                    .strong()
+                    .color(Color32::GRAY),
+            );
+            for (idx, (group_name, items)) in GIVE_ITEM_GROUPS.iter().enumerate() {
+                if idx > 0 {
+                    ui.add_space(4.0);
+                }
+                ui.label(RichText::new(*group_name).size(10.5).color(Color32::GRAY));
+                for (label, keyword) in *items {
+                    let cmd = build_give_item_command(target_wire, keyword);
+                    if ui
+                        .button(*label)
+                        .on_hover_text(format!("Give {label} (`{cmd}`)"))
+                        .clicked()
+                    {
+                        *action = Some(PlayerMenuAction::Command {
+                            cmd,
+                            log: "Gift Sent",
+                        });
+                        ui.close_menu();
+                    }
+                }
+            }
+            ui.separator();
+            ui.label(
+                RichText::new("Send Gift Item")
+                    .size(11.0)
+                    .strong()
+                    .color(Color32::GRAY),
+            );
+            if with_message {
+                ui.label(
+                    RichText::new("Uses the optional message above.")
+                        .size(10.0)
+                        .color(Color32::GRAY),
+                );
+            }
+            for (idx, (group_name, items)) in TRADE_ITEM_GROUPS.iter().enumerate() {
+                if idx > 0 {
+                    ui.add_space(4.0);
+                }
+                ui.label(RichText::new(*group_name).size(10.5).color(Color32::GRAY));
+                for (label, keyword) in *items {
+                    if *keyword == "kitterdust" {
+                        continue;
+                    }
+                    let cmd = build_direct_gift_command(target_wire, keyword, &msg, *anonymous);
+                    if ui
+                        .button(*label)
+                        .on_hover_text(format!("Gift {label} (`{cmd}`)"))
+                        .clicked()
+                    {
+                        *action = Some(PlayerMenuAction::Command {
+                            cmd,
+                            log: "Gift Sent",
+                        });
+                        ui.close_menu();
+                    }
+                }
+            }
+        });
+}
 
 /// Classifies trimmed user chat input into `(ClientCommand, Option<open_whisper_tab_display_name>)`.
 fn classify_chat_input(
@@ -12819,10 +13343,17 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                                     to_whisper = Some(name.clone());
                                 }
                                 let row_name = name.clone();
+                                let row_wire = wire_player_name(&row_name);
                                 name_resp.context_menu(|ui| {
-                                    if let Some(act) = render_player_menu_buttons(ui, false, true, true) {
+                                    if let Some(act) = render_player_menu_buttons(
+                                        ui,
+                                        false,
+                                        true,
+                                        true,
+                                        &row_wire,
+                                    ) {
                                         ctx_action =
-                                            Some((row_name.clone(), wire_player_name(&row_name), act));
+                                            Some((row_name.clone(), row_wire.clone(), act));
                                         ui.close_menu();
                                     }
                                 });
@@ -13109,7 +13640,7 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                             ctx.open_url(egui::OpenUrl::new_tab(
                                 "https://cms.furcadia.com/character/list",
                             ));
-                        }                      
+                        }
                     });
                 });
 
@@ -16729,6 +17260,12 @@ Light: {} | Amb: {} | Elev: {:?}",
                     self.send_raw_cmd("info");
                 }
             }
+            PlayerMenuAction::Command { cmd, log } => {
+                self.send_raw_cmd(&cmd);
+                if self.is_connected {
+                    self.push_system_line("emit", &format!("{log} `{cmd}`"));
+                }
+            }
         }
     }
 
@@ -16827,8 +17364,13 @@ Light: {} | Amb: {} | Elev: {:?}",
                             .color(self.ui_accent()),
                     );
                     ui.separator();
-                    chosen_action =
-                        render_player_menu_buttons(ui, target.is_self, in_pounce, false);
+                    chosen_action = render_player_menu_buttons(
+                        ui,
+                        target.is_self,
+                        in_pounce,
+                        false,
+                        &target.short_name,
+                    );
                 });
             });
         if let Some(action) = chosen_action {
@@ -17039,134 +17581,88 @@ Light: {} | Amb: {} | Elev: {:?}",
                                             "Give a held cookie silently",
                                         ),
                                     ] {
-                                        if ui.button(lbl).on_hover_text(tip).clicked() {
-                                            self.send_raw_cmd(&format!("{cmd} {target_wire}"));
-                                            self.push_system_line(
-                                                "emit",
-                                                &format!("Cookie Sent `{cmd} {target_wire}`"),
-                                            );
+                                        let full = format!("{cmd} {target_wire}");
+                                        if ui
+                                            .button(lbl)
+                                            .on_hover_text(format!("{tip}\n`{full}`"))
+                                            .clicked()
+                                        {
+                                            action = Some(PlayerMenuAction::Command {
+                                                cmd: full,
+                                                log: "Cookie Sent",
+                                            });
                                             ui.close_menu();
                                         }
                                     }
                                 });
                                 ui.menu_button("Gift", |ui| {
-                                    for (lbl, cmd) in [
-                                        ("Give Item", "give"),
-                                        ("Rose", "give-rose"),
-                                        ("Red Rose", "give-red-rose"),
-                                        ("Black Rose", "give-black-rose"),
-                                        ("Bouquet", "give-bouquet"),
-                                        ("Bracelet", "give-bracelet"),
-                                        ("Snug", "give-snug"),
-                                        ("Candy Cane", "give-candy-cane"),
-                                        ("Valentine", "give-valentine"),
-                                        ("Flaming Sword", "give-flaming-sword"),
-                                    ] {
-                                        if ui.button(lbl).clicked() {
-                                            self.send_raw_cmd(&format!("{cmd} {target_wire}"));
-                                            self.push_system_line(
-                                                "emit",
-                                                &format!("Gift Sent `{cmd} {target_wire}`"),
-                                            );
-                                            ui.close_menu();
-                                        }
-                                    }
+                                    ui.set_min_width(240.0);
+                                    render_gift_menu_contents(
+                                        ui,
+                                        &target_wire,
+                                        Some(&mut self.gift_message_input),
+                                        &mut self.gift_anonymous,
+                                        &mut action,
+                                        "card_gift_scroll",
+                                    );
                                 });
                                 ui.menu_button("Trade", |ui| {
-                                    fn send_trade_cmd(
-                                        app: &mut FurcadiaApp,
-                                        ui: &mut egui::Ui,
-                                        cmd: &str,
-                                    ) {
-                                        app.send_raw_cmd(cmd);
-                                        app.push_system_line(
-                                            "emit",
-                                            &format!("Trade Sent `{cmd}`"),
-                                        );
-                                        ui.close_menu();
-                                    }
-                                    fn trade_action_button(
-                                        app: &mut FurcadiaApp,
-                                        ui: &mut egui::Ui,
-                                        label: impl Into<egui::WidgetText>,
-                                        tip: &str,
-                                        cmd: &str,
-                                    ) {
-                                        if ui.button(label).on_hover_text(tip).clicked() {
-                                            send_trade_cmd(app, ui, cmd);
-                                        }
-                                    }
-
                                     ui.set_min_width(240.0);
-                                    trade_action_button(
-                                        self,
+                                    menu_command_button(
                                         ui,
                                         "Start Trade",
-                                        &format!(
-                                            "Start or join a secure trade with {display_name} (`trade-start {target_wire}`)"
-                                        ),
-                                        &format!("trade-start {target_wire}"),
+                                        format!("trade-start {target_wire}"),
+                                        "Trade Sent",
+                                        &mut action,
                                     );
-                                    trade_action_button(
-                                        self,
+                                    menu_command_button(
                                         ui,
                                         "Trade Status",
-                                        "Show items currently in the active trade (`trade-status`)",
-                                        "trade-status",
+                                        "trade-status".to_owned(),
+                                        "Trade Sent",
+                                        &mut action,
                                     );
                                     ui.separator();
-                                    ui.menu_button("Add Common Item", |ui| {
+                                    ui.menu_button("Add Item", |ui| {
                                         ui.set_min_width(185.0);
-                                        egui::ScrollArea::vertical()
-                                            .id_salt("trade_common_items_scroll")
-                                            .max_height(320.0)
-                                            .show(ui, |ui| {
-                                                for (idx, (group_name, items)) in
-                                                    COMMON_TRADE_ITEM_GROUPS.iter().enumerate()
-                                                {
-                                                    if idx > 0 {
-                                                        ui.separator();
-                                                    }
-                                                    ui.label(
-                                                        RichText::new(*group_name)
-                                                            .size(11.0)
-                                                            .strong()
-                                                            .color(Color32::GRAY),
-                                                    );
-                                                    for (label, keyword) in *items {
-                                                        let cmd = format!("trade-add {keyword}");
-                                                        trade_action_button(
-                                                            self,
-                                                            ui,
-                                                            *label,
-                                                            &format!("Add {label} (`{cmd}`)"),
-                                                            &cmd,
-                                                        );
-                                                    }
-                                                }
-                                                ui.separator();
-                                                ui.label(
-                                                    RichText::new("DragonScales (enter amount)")
-                                                        .size(11.0)
-                                                        .strong()
-                                                        .color(Color32::GRAY),
-                                                );
-                                                for (label, prefix) in [
-                                                    ("Golden DragonScales (GD)", "GD "),
-                                                    ("Silver DragonScales (SD)", "SD "),
-                                                    ("Copper DragonScales (CD)", "CD "),
-                                                ] {
-                                                    if ui
-                                                        .button(label)
-                                                        .on_hover_text(format!(
-                                                            "Prefill `{prefix}` in the Item box below, then type an amount"
-                                                        ))
-                                                        .clicked()
-                                                    {
-                                                        self.trade_item_input = prefix.to_owned();
-                                                    }
-                                                }
-                                            });
+                                        render_trade_item_buttons(
+                                            ui,
+                                            "trade-add",
+                                            &mut action,
+                                            "trade_common_items_scroll",
+                                        );
+                                        ui.separator();
+                                        ui.label(
+                                            RichText::new("DragonScales (enter amount)")
+                                                .size(11.0)
+                                                .strong()
+                                                .color(Color32::GRAY),
+                                        );
+                                        for (label, prefix) in [
+                                            ("Golden DragonScales (GD)", "GD "),
+                                            ("Silver DragonScales (SD)", "SD "),
+                                            ("Copper DragonScales (CD)", "CD "),
+                                        ] {
+                                            if ui
+                                                .button(label)
+                                                .on_hover_text(format!(
+                                                    "Prefill `{prefix}` in the Item box below, then type an amount"
+                                                ))
+                                                .clicked()
+                                            {
+                                                self.trade_item_input = prefix.to_owned();
+                                                ui.close_menu();
+                                            }
+                                        }
+                                    });
+                                    ui.menu_button("Remove Item", |ui| {
+                                        ui.set_min_width(185.0);
+                                        render_trade_item_buttons(
+                                            ui,
+                                            "trade-remove",
+                                            &mut action,
+                                            "trade_remove_items_scroll",
+                                        );
                                     });
                                     ui.horizontal(|ui| {
                                         ui.add_sized(
@@ -17212,8 +17708,12 @@ Light: {} | Amb: {} | Elev: {:?}",
                                             None
                                         };
                                         if let Some(cmd) = chosen {
-                                            send_trade_cmd(self, ui, &cmd);
+                                            action = Some(PlayerMenuAction::Command {
+                                                cmd,
+                                                log: "Trade Sent",
+                                            });
                                             self.trade_item_input.clear();
+                                            ui.close_menu();
                                         }
                                     });
                                     ui.horizontal(|ui| {
@@ -17243,39 +17743,41 @@ Light: {} | Amb: {} | Elev: {:?}",
                                                 "Log a trade reason (`trade-reason <text>`)",
                                             )
                                             .clicked();
-                                        if (clicked_reason || enter_reason)
-                                            && reason_cmd.is_some()
-                                        {
+                                        if clicked_reason || enter_reason {
                                             if let Some(cmd) = reason_cmd {
-                                                send_trade_cmd(self, ui, &cmd);
+                                                action = Some(PlayerMenuAction::Command {
+                                                    cmd,
+                                                    log: "Trade Sent",
+                                                });
                                                 self.trade_reason_input.clear();
+                                                ui.close_menu();
                                             }
                                         }
                                     });
                                     ui.separator();
-                                    trade_action_button(
-                                        self,
+                                    menu_command_button(
                                         ui,
                                         RichText::new("Accept Trade")
                                             .color(Color32::from_rgb(130, 225, 145)),
-                                        "Finalize and accept the trade offer — cannot be undone once both players accept (`trade-accept`)",
-                                        "trade-accept",
+                                        "trade-accept".to_owned(),
+                                        "Trade Sent",
+                                        &mut action,
                                     );
-                                    trade_action_button(
-                                        self,
+                                    menu_command_button(
                                         ui,
                                         RichText::new("Reject Trade")
                                             .color(Color32::from_rgb(240, 195, 115)),
-                                        "Reject the current trade offer (`trade-reject`)",
-                                        "trade-reject",
+                                        "trade-reject".to_owned(),
+                                        "Trade Sent",
+                                        &mut action,
                                     );
-                                    trade_action_button(
-                                        self,
+                                    menu_command_button(
                                         ui,
                                         RichText::new("End Trade")
                                             .color(Color32::from_rgb(235, 130, 130)),
-                                        "Cancel and end the active trade session (`trade-end`)",
-                                        "trade-end",
+                                        "trade-end".to_owned(),
+                                        "Trade Sent",
+                                        &mut action,
                                     );
                                 });
                             }
@@ -23455,7 +23957,7 @@ mod tests {
             assert_eq!(format_raw_cmd_wire(cmd), format!("\"{cmd}"));
         }
 
-        for (group_name, items) in COMMON_TRADE_ITEM_GROUPS {
+        for (group_name, items) in TRADE_ITEM_GROUPS {
             assert!(!group_name.trim().is_empty());
             assert!(!items.is_empty());
             for (label, keyword) in *items {
@@ -23472,8 +23974,51 @@ mod tests {
                     format!("\"{expected_cmd}"),
                     "unexpected wire command for {label}"
                 );
+                let gift_cmd = build_direct_gift_command("Bentlay|Karthorn", keyword, "hi", false);
+                assert_eq!(
+                    format_raw_cmd_wire(&gift_cmd),
+                    format!("\"{gift_cmd}"),
+                    "unexpected direct gift wire command for {label}"
+                );
             }
         }
+
+        for (group_name, items) in GIVE_ITEM_GROUPS {
+            assert!(!group_name.trim().is_empty());
+            assert!(!items.is_empty());
+            for (label, keyword) in *items {
+                assert!(!label.trim().is_empty());
+                assert!(!keyword.trim().is_empty());
+                let cmd = build_give_item_command("Bentlay|Karthorn", keyword);
+                assert_eq!(
+                    cmd,
+                    format!("give Bentlay|Karthorn {keyword}"),
+                    "unexpected give command for {label}"
+                );
+                assert_eq!(
+                    format_raw_cmd_wire(&cmd),
+                    format!("\"{cmd}"),
+                    "unexpected wire give command for {label}"
+                );
+            }
+        }
+
+        assert_eq!(
+            build_direct_gift_command("Bentlay|Karthorn", "red-rose", "", false),
+            "gift-red-rose Bentlay|Karthorn"
+        );
+        assert_eq!(
+            build_direct_gift_command("Bentlay|Karthorn", "portrait", "hi there", false),
+            "gift-portrait Bentlay|Karthorn hi there"
+        );
+        assert_eq!(
+            build_direct_gift_command("Bentlay|Karthorn", "portrait", "hi there", true),
+            "gift-portrait Bentlay|Karthorn %hi there"
+        );
+        assert_eq!(
+            build_direct_gift_command("Bentlay|Karthorn", "werewolf", "boo", false),
+            "gift-were Bentlay|Karthorn boo"
+        );
     }
 
     #[test]
