@@ -172,19 +172,8 @@ jobs:
             - **Pounce Entries Stay on Another Login**: Logging in on another character no longer empties older Pounce entries. They stay in the list as local watches and are checked again.
             - **Aligned Top Strip**: Every tab and button in the top strip has one height, so the active character tab no longer sits lower than the rest.
 
-            ### What's New in v3.4.1
-            - **No Empty Account Tabs**: The top strip no longer fills with `New account` tabs. A blank account slot gets no tab unless it is the one you are filling in, and it is not written to `config.ini`, so the tabs stay gone after a restart.
-            - **Close Buttons at the Right Edge**: The minimise, maximise and close buttons stay at the right edge of the top strip, whatever the tabs hold.
-            - **Matching Tab Rows**: The account tabs use the font size and padding of the character tabs, so both rows line up.
-            - **Release Check in CI**: `scripts/check_release_consistency.py` fails when the Flatpak crate list is stale or when a tag does not match the version in `Cargo.toml`.
-
-            ### What's New in v3.4.0
-            - **Browser-Style Top Tabs**: The desktop title bar is gone. The account tabs and the character tabs share one strip at the very top of the window, the client draws its own minimise, maximise and close buttons on the right of that strip, a double-click on the empty part maximises the window, and thin strips on the window edges resize it. **Settings → Pounce & Window Behavior → Use the desktop title bar** gives a normal framed window back for desktops where the borderless one cannot be dragged or resized; it applies after a restart.
-            - **Character Tabs in the Strip**: The in-game character tabs moved out of the side panel into that strip. They sit beside the account tabs when the window has room and drop to the lines below when it does not, each with its own `x`. A tab that does not fit its line moves down whole, and a name too long for a line is shortened with `...` while the account part stays.
-            - **Saved Accounts**: The client keeps a list of Furcadia accounts, one tab each, with `+ Account` to add one and `x` to forget one. Each account keeps its own email, password, **Remember password**, **Log in automatically** and last character; **Remember my email** decides whether that email is written to `config.ini`; the account to start with is stored by email; and two client windows no longer overwrite each other's saved accounts, because a save locks `config.ini.lock` and keeps the accounts the other window wrote.
-            - **Walking Keys**: The arrow keys walk whenever no text field has focus, whatever the chat box holds. Before this, the left and right arrows only walked while the chat box was empty, so a half-typed message stopped walking north-west and south-east. The arrows, Home, Page Up, End and Page Down also walk with Alt held.
-            - **Developer Demo Session**: `FURC_DEMO_IN_GAME=1` opens the game view with three fake characters over two accounts and no connection, so the top strip and tab switching can be checked without a Furcadia login.
-            - **Dependencies**: Cargo dependencies were updated to their newest compatible versions.
+            ### Earlier Releases
+            Release notes for 3.4.1 and 3.4.0 are in [CHANGELOG.md](https://github.com/Aureustaur/native-furcadia/blob/main/CHANGELOG.md).
 
             Everything from the 3.3.0, 3.2.1, 3.2.0, 3.1.1, 3.1.0, 3.0.3, 3.0.2, 3.0.1, and 3.0.0 releases is included below.
 
