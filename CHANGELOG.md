@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.2] - 2026-12-15
+
+### Fixed
+
+- Every tab and button in the top strip now has the same height. Before this, the active character tab used the bold font and hung lower than the account tabs.
+- Logging in on another character no longer empties older Pounce entries. Entries from the earlier character's server list stay in the watch list as local watches and are checked again with normal online checks.
+
+### Changed
+
+- The Pounce watch list now belongs to one account. Clicking another account tab shows that account's own list, saved in `config.ini` as `account.watch=`. An older shared `watch=` list moves to the active account on load.
+
 ## [3.4.1] - 2026-12-14
 
 ### Fixed
