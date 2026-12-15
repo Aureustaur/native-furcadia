@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.3] - 2026-12-15
+
+### Added
+
+- The Gift and Trade buttons now open menus with lists of common items. The Gift menu covers cookies, sweets, roses, gifts and other `give` items, plus direct `gift-*` items with an optional message. The Trade menu covers common trade items with the official item keywords, plus Start, Add Item, Remove Item, Accept, Reject and End controls. Both menus work from the looked-at player card and the right-click player menu.
+
+### Fixed
+
+- The Gift and Trade menus now send the correct Furcadia commands. Earlier versions used wrong item keywords for some items.
+- Flatpak builds no longer fail with `Invalid cross-device link` when the build image has an older SDK than Flathub. The workflow copies the preinstalled runtime into the writable layer before the build.
+
 ## [3.4.2] - 2026-12-15
 
 ### Fixed

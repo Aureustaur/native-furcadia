@@ -6,7 +6,7 @@
 
   **A fast, standalone native desktop client for exploring Furcadia dreams, trading, roleplaying, and keeping up with the people you know — on Linux, Windows, and macOS, with no Wine required.**
 
-  [![Version: v3.4.2](https://img.shields.io/badge/Version-v3.4.2-success.svg)](https://github.com/Aureustaur/native-furcadia/releases)
+  [![Version: v3.4.3](https://img.shields.io/badge/Version-v3.4.3-success.svg)](https://github.com/Aureustaur/native-furcadia/releases)
   [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0-blue.svg)](LICENSE)
   [![Platform: Linux | Windows | macOS](https://img.shields.io/badge/Platform-Linux_%7C_Windows_%7C_macOS-orange.svg)](#get-the-client)
   [![Stack: Rust | egui](https://img.shields.io/badge/Stack-Rust_%7C_egui-red.svg)](#why-native-furcadia)
@@ -255,6 +255,8 @@ Local configuration is stored at `~/.config/furcadia-native/config.ini` on Linux
 - Because Furcadia's game server uses a legacy/expired TLS certificate, the client displays a clear connection notice in both the GUI and CLI when certificate verification is bypassed for game-server compatibility.
 
 ## Project status
+
+Release 3.4.3 repairs the Gift and Trade menus. The Gift button now opens a menu of cookies, sweets, roses, gifts, and direct gift items, and sends the correct `give` or `gift-*` command to the looked-at player. The Trade button now opens a menu with common trade items and Start, Add Item, Remove Item, Accept, Reject, and End controls. Both menus also work from the right-click player menu. Flatpak builds now copy the preinstalled runtime before the build, so they no longer fail when Flathub has a newer SDK.
 
 Release 3.4.2 keeps a separate Pounce watch list for each account. Clicking another account tab shows that account's list, and each list is saved in `config.ini` as `account.watch=`. Logging in on another character no longer empties older Pounce entries, and every tab in the top strip now has the same height, so the active character tab lines up with the rest.
 

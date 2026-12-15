@@ -130,6 +130,15 @@ jobs:
       options: --privileged
     steps:
       - uses: actions/checkout@v4
+      - name: Move preinstalled Flatpak runtimes off the image layer
+        # The image keeps /var/lib/flatpak in a read-only Docker layer.
+        # When Flathub has a newer SDK build, Flatpak updates the SDK and
+        # fails with "Invalid cross-device link" on rename. Copy the tree
+        # into the writable layer first so the rename works.
+        run: |
+          cp -a /var/lib/flatpak /var/lib/flatpak.copy
+          rm -rf /var/lib/flatpak
+          mv /var/lib/flatpak.copy /var/lib/flatpak
       - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
           manifest-path: packaging/flatpak/io.github.Aureustaur.FurcadiaNative.yml
@@ -154,9 +163,9 @@ jobs:
         with:
           overwrite_files: true
           make_latest: true
-          name: "Furcadia Native Client v3.4.2 — Pounce Lists per Account & Tab Alignment"
+          name: "Furcadia Native Client v3.4.3 — Gift and Trade Menu Fixes"
           body: |
-            ## Furcadia Native Client v3.4.2 — Pounce Lists per Account & Tab Alignment
+            ## Furcadia Native Client v3.4.3 — Gift and Trade Menu Fixes
 
             A fast, standalone native Rust client for Furcadia supporting **Linux**, **Windows**, and **macOS** — no Wine or pre-existing Furcadia installation required.
 
@@ -167,13 +176,13 @@ jobs:
             - Multi-character reorderable tabs, per-character cookie counts, Pounce friend watchlist, Saved Dreams, shared/per-device logs, and cloud folder sync (Nextcloud, Drive, Dropbox)
             - Wayland-ready Flatpak with KDE StatusNotifier tray integration, native Linux desktop, Windows installer, Fedora/RHEL/openSUSE RPM packages, and Apple Silicon macOS `.dmg` builds
 
-            ### What's New in v3.4.2
-            - **Pounce List per Account**: Each account keeps its own Pounce watch list. Switching account tabs switches the list. Each account's list is saved as `account.watch=` in `config.ini`, and an older shared list moves to the active account on load.
-            - **Pounce Entries Stay on Another Login**: Logging in on another character no longer empties older Pounce entries. They stay in the list as local watches and are checked again.
-            - **Aligned Top Strip**: Every tab and button in the top strip has one height, so the active character tab no longer sits lower than the rest.
+            ### What's New in v3.4.3
+            - **Gift Menu Repaired**: The Gift button opens a menu of cookies, sweets, roses, gifts, and other items, and sends the right `give` or `gift-*` command to the looked-at player.
+            - **Trade Menu Repaired**: The Trade button opens a menu with Start, Add Item, Remove Item, Accept, Reject, and End controls, plus a list of common trade items. Both menus also work from the right-click player menu.
+            - **Flatpak Builds Fixed**: The Flatpak build copies the preinstalled runtime before the build, so it no longer fails when the runner has a newer SDK.
 
             ### Earlier Releases
-            Release notes for 3.4.1 and 3.4.0 are in [CHANGELOG.md](https://github.com/Aureustaur/native-furcadia/blob/main/CHANGELOG.md).
+            Release notes for 3.4.2, 3.4.1 and 3.4.0 are in [CHANGELOG.md](https://github.com/Aureustaur/native-furcadia/blob/main/CHANGELOG.md).
 
             Everything from the 3.3.0, 3.2.1, 3.2.0, 3.1.1, 3.1.0, 3.0.3, 3.0.2, 3.0.1, and 3.0.0 releases is included below.
 
@@ -298,34 +307,34 @@ jobs:
             ```
 
             #### Arch Linux / CachyOS / Manjaro / EndeavourOS
-            Download `furcadia-native-3.4.2-1-x86_64.pkg.tar.zst` from the assets below and install with:
+            Download `furcadia-native-3.4.3-1-x86_64.pkg.tar.zst` from the assets below and install with:
             ```sh
-            sudo pacman -U ./furcadia-native-3.4.2-1-x86_64.pkg.tar.zst
+            sudo pacman -U ./furcadia-native-3.4.3-1-x86_64.pkg.tar.zst
             ```
 
             #### Debian / Ubuntu / Linux Mint
-            Download `furcadia-native_3.4.2_amd64.deb` from the assets below and install with:
+            Download `furcadia-native_3.4.3_amd64.deb` from the assets below and install with:
             ```sh
-            sudo apt install ./furcadia-native_3.4.2_amd64.deb
+            sudo apt install ./furcadia-native_3.4.3_amd64.deb
             ```
             *(Or double-click the `.deb` file to open it in your graphical software installer.)*
 
             #### Fedora / RHEL / Rocky / AlmaLinux / openSUSE (RPM)
-            Download `furcadia-native-3.4.2-1.*.x86_64.rpm` from the assets below and install with:
+            Download `furcadia-native-3.4.3-1.*.x86_64.rpm` from the assets below and install with:
             ```sh
             # Fedora / RHEL / Rocky / AlmaLinux
-            sudo dnf install ./furcadia-native-3.4.2-1*.x86_64.rpm
+            sudo dnf install ./furcadia-native-3.4.3-1*.x86_64.rpm
 
             # openSUSE
-            sudo zypper install --allow-unsigned-rpm ./furcadia-native-3.4.2-1*.x86_64.rpm
+            sudo zypper install --allow-unsigned-rpm ./furcadia-native-3.4.3-1*.x86_64.rpm
             ```
 
             #### Windows (64-bit)
-            1. Download `FurcadiaNative-Setup-3.4.2-x86_64.exe` from the assets below.
+            1. Download `FurcadiaNative-Setup-3.4.3-x86_64.exe` from the assets below.
             2. Run the installer. It installs both `furc-gui` and `furc-cli`, creates a **Furcadia Native Client** Start Menu shortcut, and registers an uninstaller in **Apps & Features**.
 
             #### macOS (Apple Silicon)
-            1. Download `FurcadiaNative-3.4.2-macos-arm64.dmg` from the assets below and open it.
+            1. Download `FurcadiaNative-3.4.3-macos-arm64.dmg` from the assets below and open it.
             2. Drag **Furcadia Native Client** to **Applications** (the CLI binary `furc-cli` is also bundled inside `Contents/MacOS/`).
             3. Because the app is ad-hoc signed without an Apple Developer notarization certificate, clear the quarantine attribute before first launch if Gatekeeper blocks it:
                ```sh
@@ -357,14 +366,14 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y build-essential dpkg-dev pkg-config libssl-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev curl bzip2 unzip
             ./packaging/debian/build-deb.sh
-            sudo apt install ./dist/furcadia-native_3.4.2_amd64.deb
+            sudo apt install ./dist/furcadia-native_3.4.3_amd64.deb
             ```
 
             #### Fedora / RHEL / openSUSE (`.rpm`)
             ```sh
             sudo dnf install -y rpm-build gcc gcc-c++ make perl-core pkgconf-pkg-config libxcb-devel libxkbcommon-devel libX11-devel mesa-libGL-devel curl bzip2 unzip
             ./packaging/rpm/build-rpm.sh
-            sudo dnf install ./dist/furcadia-native-3.4.2-1*.x86_64.rpm
+            sudo dnf install ./dist/furcadia-native-3.4.3-1*.x86_64.rpm
             ```
 
             #### Windows (Inno Setup `.exe`)
@@ -372,14 +381,14 @@ jobs:
             ```powershell
             cargo build --release --locked --bins
             & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" packaging\windows\installer.iss
-            # Output: dist\FurcadiaNative-Setup-3.4.2-x86_64.exe
+            # Output: dist\FurcadiaNative-Setup-3.4.3-x86_64.exe
             ```
 
             #### macOS (`.dmg`)
             Requires Xcode Command Line Tools (`xcode-select --install`) and Rust:
             ```sh
             ./packaging/macos/build-dmg.sh
-            # Output: dist/FurcadiaNative-3.4.2-macos-$(uname -m).dmg
+            # Output: dist/FurcadiaNative-3.4.3-macos-$(uname -m).dmg
             ```
 
             #### Generic Binary Build (Any OS)

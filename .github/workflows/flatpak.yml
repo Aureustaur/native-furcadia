@@ -29,6 +29,15 @@ jobs:
       options: --privileged
     steps:
       - uses: actions/checkout@v4
+      - name: Move preinstalled Flatpak runtimes off the image layer
+        # The image keeps /var/lib/flatpak in a read-only Docker layer.
+        # When Flathub has a newer SDK build, Flatpak updates the SDK and
+        # fails with "Invalid cross-device link" on rename. Copy the tree
+        # into the writable layer first so the rename works.
+        run: |
+          cp -a /var/lib/flatpak /var/lib/flatpak.copy
+          rm -rf /var/lib/flatpak
+          mv /var/lib/flatpak.copy /var/lib/flatpak
       - uses: flatpak/flatpak-github-actions/flatpak-builder@v6
         with:
           manifest-path: packaging/flatpak/io.github.Aureustaur.FurcadiaNative.yml
