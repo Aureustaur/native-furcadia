@@ -197,7 +197,17 @@ impl PounceMonitor {
         match sub {
             b'I' | b'A' => {
                 if sub == b'I' {
-                    self.entries.retain(|_, e| !e.server_synced);
+                    // Each character sends its own Pounce list at login. Entries synced from
+                    // another character stay in the watch list as local watches, so they are
+                    // no longer dropped and their status is checked with `onln` again.
+                    for entry in self.entries.values_mut() {
+                        entry.server_synced = false;
+                        entry.mutual = false;
+                        entry.incoming_request = false;
+                        entry.self_uid = None;
+                        entry.friend_uid = None;
+                        entry.last_checked = None;
+                    }
                 }
                 let mut pos = 0usize;
                 while pos + 23 <= payload.len() {
@@ -380,6 +390,28 @@ impl PounceMonitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::encoding::encode_base220;
+
+    /// One Base220 record for a `]?I` or `]?A` Pounce payload.
+    fn pounce_record(
+        self_uid: u64,
+        friend_uid: u64,
+        status: u8,
+        flags: u64,
+        name: &str,
+    ) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend(encode_base220(self_uid, 4).unwrap());
+        buf.extend(encode_base220(friend_uid, 4).unwrap());
+        buf.push(status);
+        for _ in 0..3 {
+            buf.extend(encode_base220(1000, 4).unwrap());
+        }
+        buf.extend(encode_base220(flags, 1).unwrap());
+        buf.extend(encode_base220(name.len() as u64, 1).unwrap());
+        buf.extend_from_slice(name.as_bytes());
+        buf
+    }
 
     #[test]
     fn pounce_transitions_and_rate_limiting() {
@@ -427,36 +459,51 @@ mod tests {
     }
 
     #[test]
-    fn server_pounce_base220_init_add_status_online_and_sorting() {
-        use crate::encoding::encode_base220;
+    fn second_character_pounce_list_keeps_earlier_entries() {
+        let mut monitor = PounceMonitor::new(Duration::from_secs(180), Duration::from_secs(1));
+        let t0 = Instant::now();
+        let mut first = vec![b'I'];
+        first.extend(pounce_record(10, 200, b'+', 2, "Zed|Wolf"));
+        assert!(monitor.apply_server_pounce(&first, t0).is_empty());
 
+        // A login on another character sends a different Pounce list.
+        let mut second = vec![b'I'];
+        second.extend(pounce_record(20, 300, b'+', 2, "Bram"));
+        assert!(monitor
+            .apply_server_pounce(&second, t0 + Duration::from_secs(1))
+            .is_empty());
+
+        assert_eq!(monitor.len(), 2);
+        assert!(monitor.contains("Zed Wolf"));
+        assert!(monitor.contains("Bram"));
+        let zed = monitor
+            .entries()
+            .find(|e| e.name == "Zed Wolf")
+            .expect("the earlier entry stays");
+        assert!(!zed.server_synced);
+        assert!(!zed.mutual);
+        assert!(zed.friend_uid.is_none());
+        assert_eq!(
+            monitor.next_due_check(t0 + Duration::from_secs(2)),
+            Some("Zed Wolf".into())
+        );
+    }
+
+    #[test]
+    fn server_pounce_base220_init_add_status_online_and_sorting() {
         let mut monitor = PounceMonitor::new(Duration::from_secs(180), Duration::from_secs(1));
         monitor.add_watch("LocalWatch");
         let t0 = Instant::now();
 
-        let make_rec = |self_uid: u64, friend_uid: u64, status: u8, flags: u64, name: &str| {
-            let mut buf = Vec::new();
-            buf.extend(encode_base220(self_uid, 4).unwrap());
-            buf.extend(encode_base220(friend_uid, 4).unwrap());
-            buf.push(status);
-            for _ in 0..3 {
-                buf.extend(encode_base220(1000, 4).unwrap());
-            }
-            buf.extend(encode_base220(flags, 1).unwrap());
-            buf.extend(encode_base220(name.len() as u64, 1).unwrap());
-            buf.extend_from_slice(name.as_bytes());
-            buf
-        };
-
         // ]?I with an offline mutual friend ("Zed|Wolf") and an incoming request ("Ada").
         let mut init_pkt = vec![b'I'];
-        init_pkt.extend(make_rec(10, 200, b'-', 2, "Zed|Wolf"));
-        init_pkt.extend(make_rec(10, 300, b'-', 1, "Ada"));
+        init_pkt.extend(pounce_record(10, 200, b'-', 2, "Zed|Wolf"));
+        init_pkt.extend(pounce_record(10, 300, b'-', 1, "Ada"));
         assert!(monitor.apply_server_pounce(&init_pkt, t0).is_empty());
 
         // ]?A adds an online mutual friend ("Bram").
         let mut add_pkt = vec![b'A'];
-        add_pkt.extend(make_rec(10, 400, b'+', 2, "Bram"));
+        add_pkt.extend(pounce_record(10, 400, b'+', 2, "Bram"));
         assert!(monitor.apply_server_pounce(&add_pkt, t0).is_empty());
 
         // Sorting: Online ("Bram") -> Incoming request ("Ada") -> Unknown ("LocalWatch") -> Offline ("Zed Wolf")
