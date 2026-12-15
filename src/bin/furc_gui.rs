@@ -5346,9 +5346,11 @@ impl FurcadiaApp {
         taps: &mut CharTabTaps,
     ) {
         let tab_h = self.strip_tab_height(ui);
-        let close_w = Self::char_tab_close_size(ui).x;
+        let close_size = Self::char_tab_close_size(ui);
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding = Vec2::new(4.0, Self::STRIP_TAB_PADDING_Y);
+            // Every button in the row gets the tab height.
+            ui.spacing_mut().interact_size.y = tab_h;
             for &i in row {
                 let CharTabItem {
                     vis,
@@ -5368,8 +5370,7 @@ impl FurcadiaApp {
                             egui::Button::new(RichText::new(label).font(font.clone()).color(*text))
                                 .fill(*fill)
                                 .rounding(4.0)
-                                .sense(Sense::click_and_drag())
-                                .min_size(Vec2::new(0.0, tab_h)),
+                                .sense(Sense::click_and_drag()),
                         );
                         if resp.drag_started() {
                             self.dragging_char_tab = Some(*vis);
@@ -5380,10 +5381,7 @@ impl FurcadiaApp {
                         }
                         taps.rects.push((*vis, resp.rect));
                         if ui
-                            .add(
-                                egui::Button::new("\u{00d7}")
-                                    .min_size(Vec2::new(close_w, tab_h)),
-                            )
+                            .add(egui::Button::new("\u{00d7}").min_size(close_size))
                             .on_hover_text("Disconnect & close this character tab")
                             .clicked()
                         {
@@ -5736,6 +5734,7 @@ impl FurcadiaApp {
         ui.horizontal_wrapped(|ui| {
             // The same padding, font and height as a character tab, so both line up on one line.
             ui.spacing_mut().button_padding = Vec2::new(4.0, Self::STRIP_TAB_PADDING_Y);
+            ui.spacing_mut().interact_size.y = tab_h;
             for (idx, account) in self.accounts.iter().enumerate() {
                 let selected = idx == self.active_account_idx;
                 // A slot the user never typed an email in is not an account yet, so it gets
@@ -5757,24 +5756,8 @@ impl FurcadiaApp {
                     ui.max_rect().width(),
                     |s| Self::button_label_width(ui, s, &tab_font),
                 );
-                let selection = ui.visuals().selection;
-                let mut text = RichText::new(label).font(tab_font.clone());
-                if selected {
-                    text = text.color(selection.stroke.color);
-                }
-                let fill = if selected {
-                    selection.bg_fill
-                } else {
-                    Color32::TRANSPARENT
-                };
                 if ui
-                    .add(
-                        egui::Button::new(text)
-                            .fill(fill)
-                            .stroke(Stroke::NONE)
-                            .rounding(4.0)
-                            .min_size(Vec2::new(0.0, tab_h)),
-                    )
+                    .selectable_label(selected, RichText::new(label).font(tab_font.clone()))
                     .on_hover_text(hover)
                     .clicked()
                     && !selected
@@ -5783,10 +5766,9 @@ impl FurcadiaApp {
                 }
             }
             if ui
-                .add(
-                    egui::Button::new(RichText::new("+ Account").font(tab_font.clone()))
-                        .min_size(Vec2::new(0.0, tab_h)),
-                )
+                .add(egui::Button::new(
+                    RichText::new("+ Account").font(tab_font.clone()),
+                ))
                 .on_hover_text("Add another Furcadia account")
                 .clicked()
             {
@@ -5794,10 +5776,9 @@ impl FurcadiaApp {
             }
             if self.accounts.len() > 1
                 && ui
-                    .add(
-                        egui::Button::new(RichText::new("Forget").font(tab_font.clone()))
-                            .min_size(Vec2::new(0.0, tab_h)),
-                    )
+                    .add(egui::Button::new(
+                        RichText::new("Forget").font(tab_font.clone()),
+                    ))
                     .on_hover_text("Remove the selected account from the saved list")
                     .clicked()
             {
