@@ -5242,10 +5242,15 @@ impl FurcadiaApp {
         ((self.font_size as f32) - 1.0).clamp(11.0, 18.0).round()
     }
 
-    /// Height of one tab in the top strip: the text line plus the padding every tab uses.
+    /// Height of one tab in the top strip: the tallest text line of the regular and the
+    /// bold font, plus the padding every tab uses. The active character tab is bold, so
+    /// both fonts count. Every tab and button in the strip gets this height, so all line up.
     fn strip_tab_height(&self, ui: &egui::Ui) -> f32 {
-        let font = FontId::new(self.strip_tab_font_size(), self.ui_font_family(false));
-        ui.fonts(|f| f.row_height(&font)) + 2.0 * Self::STRIP_TAB_PADDING_Y
+        let size = self.strip_tab_font_size();
+        let regular = FontId::new(size, self.ui_font_family(false));
+        let bold = FontId::new(size, self.ui_font_family(true));
+        ui.fonts(|f| f.row_height(&regular).max(f.row_height(&bold)))
+            + 2.0 * Self::STRIP_TAB_PADDING_Y
     }
 
     /// What each character tab shows, the font it uses and how wide the tab plus its close
@@ -5340,6 +5345,8 @@ impl FurcadiaApp {
         row: &[usize],
         taps: &mut CharTabTaps,
     ) {
+        let tab_h = self.strip_tab_height(ui);
+        let close_w = Self::char_tab_close_size(ui).x;
         ui.horizontal(|ui| {
             ui.spacing_mut().button_padding = Vec2::new(4.0, Self::STRIP_TAB_PADDING_Y);
             for &i in row {
@@ -5354,14 +5361,15 @@ impl FurcadiaApp {
                 } = &items[i];
                 let pair_w = *width;
                 ui.allocate_ui_with_layout(
-                    Vec2::new(pair_w, ui.spacing().interact_size.y),
+                    Vec2::new(pair_w, tab_h),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
                         let resp = ui.add(
                             egui::Button::new(RichText::new(label).font(font.clone()).color(*text))
                                 .fill(*fill)
                                 .rounding(4.0)
-                                .sense(Sense::click_and_drag()),
+                                .sense(Sense::click_and_drag())
+                                .min_size(Vec2::new(0.0, tab_h)),
                         );
                         if resp.drag_started() {
                             self.dragging_char_tab = Some(*vis);
@@ -5372,9 +5380,9 @@ impl FurcadiaApp {
                         }
                         taps.rects.push((*vis, resp.rect));
                         if ui
-                            .add_sized(
-                                Self::char_tab_close_size(ui),
-                                egui::Button::new("\u{00d7}"),
+                            .add(
+                                egui::Button::new("\u{00d7}")
+                                    .min_size(Vec2::new(close_w, tab_h)),
                             )
                             .on_hover_text("Disconnect & close this character tab")
                             .clicked()
@@ -5724,8 +5732,9 @@ impl FurcadiaApp {
         let mut action = None;
         let mut start_forget = false;
         let tab_font = FontId::new(self.strip_tab_font_size(), self.ui_font_family(false));
+        let tab_h = self.strip_tab_height(ui);
         ui.horizontal_wrapped(|ui| {
-            // The same padding and font as a character tab, so both line up on one line.
+            // The same padding, font and height as a character tab, so both line up on one line.
             ui.spacing_mut().button_padding = Vec2::new(4.0, Self::STRIP_TAB_PADDING_Y);
             for (idx, account) in self.accounts.iter().enumerate() {
                 let selected = idx == self.active_account_idx;
@@ -5748,8 +5757,24 @@ impl FurcadiaApp {
                     ui.max_rect().width(),
                     |s| Self::button_label_width(ui, s, &tab_font),
                 );
+                let selection = ui.visuals().selection;
+                let mut text = RichText::new(label).font(tab_font.clone());
+                if selected {
+                    text = text.color(selection.stroke.color);
+                }
+                let fill = if selected {
+                    selection.bg_fill
+                } else {
+                    Color32::TRANSPARENT
+                };
                 if ui
-                    .selectable_label(selected, RichText::new(label).font(tab_font.clone()))
+                    .add(
+                        egui::Button::new(text)
+                            .fill(fill)
+                            .stroke(Stroke::NONE)
+                            .rounding(4.0)
+                            .min_size(Vec2::new(0.0, tab_h)),
+                    )
                     .on_hover_text(hover)
                     .clicked()
                     && !selected
@@ -5758,7 +5783,10 @@ impl FurcadiaApp {
                 }
             }
             if ui
-                .small_button("+ Account")
+                .add(
+                    egui::Button::new(RichText::new("+ Account").font(tab_font.clone()))
+                        .min_size(Vec2::new(0.0, tab_h)),
+                )
                 .on_hover_text("Add another Furcadia account")
                 .clicked()
             {
@@ -5766,7 +5794,10 @@ impl FurcadiaApp {
             }
             if self.accounts.len() > 1
                 && ui
-                    .small_button("Forget")
+                    .add(
+                        egui::Button::new(RichText::new("Forget").font(tab_font.clone()))
+                            .min_size(Vec2::new(0.0, tab_h)),
+                    )
                     .on_hover_text("Remove the selected account from the saved list")
                     .clicked()
             {
