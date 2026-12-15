@@ -2386,7 +2386,9 @@ struct FurcadiaApp {
     import_source_detected: bool,
 
     watch_input: String,
-    pounce: PounceMonitor,
+    /// Pounce watch list of each account, keyed by lower-case email.
+    pounces: HashMap<String, PounceMonitor>,
+    pounce_empty: PounceMonitor,
     pounce_visible: bool,
     pounce_detached: bool,
     pounce_show_offline: bool,
@@ -2968,11 +2970,6 @@ impl FurcadiaApp {
             }
         }
 
-        let mut pounce = PounceMonitor::default();
-        for w in &cfg.watchlist {
-            pounce.add_watch(w);
-        }
-
         let world = WorldState::default();
 
         let mut accounts = cfg.accounts.clone();
@@ -2980,6 +2977,15 @@ impl FurcadiaApp {
             accounts.push(SavedAccount::default());
         }
         let active_account_idx = cfg.active_account.min(accounts.len() - 1);
+        let mut pounces: HashMap<String, PounceMonitor> = HashMap::new();
+        for account in &accounts {
+            let monitor = pounces
+                .entry(Self::pounce_key(&account.email))
+                .or_default();
+            for name in &account.watchlist {
+                monitor.add_watch(name);
+            }
+        }
 
         let mut auth_busy = false;
         if let Some(account) = accounts.get(active_account_idx) {
@@ -3067,7 +3073,8 @@ impl FurcadiaApp {
             import_path_input,
             import_source_detected,
             watch_input: String::new(),
-            pounce,
+            pounces,
+            pounce_empty: PounceMonitor::default(),
             pounce_visible: cfg.pounce_visible,
             pounce_detached: cfg.pounce_detached,
             pounce_show_offline: cfg.pounce_show_offline,
@@ -3377,6 +3384,11 @@ impl FurcadiaApp {
             .filter(|account| account.reaches_file())
             .cloned()
             .collect();
+        for account in &mut saved_accounts {
+            if let Some(monitor) = self.pounces.get(&Self::pounce_key(&account.email)) {
+                account.watchlist = monitor.entries().map(|e| e.name.clone()).collect();
+            }
+        }
         let saved_account = saved_active_index(&accounts, active_account);
         if saved_accounts.is_empty() {
             // Keep the user's choice in the placeholder, so the box does not spring back
@@ -3396,7 +3408,7 @@ impl FurcadiaApp {
             remember_email: self.remember_email,
             remember_password: self.remember_password,
             auto_login: self.auto_login,
-            watchlist: self.pounce.entries().map(|e| e.name.clone()).collect(),
+            watchlist: self.pounce().entries().map(|e| e.name.clone()).collect(),
             logging_enabled: self.logging_enabled,
             log_whispers: self.log_whispers,
             shared_logs_mode: self.shared_logs_mode,
@@ -4162,7 +4174,7 @@ impl FurcadiaApp {
 
     fn run_windows_import(&mut self) {
         let src = std::path::PathBuf::from(self.import_path_input.trim());
-        let existing: Vec<String> = self.pounce.entries().map(|e| e.name.clone()).collect();
+        let existing: Vec<String> = self.pounce().entries().map(|e| e.name.clone()).collect();
         let summary = import_windows_furcadia_dir(&src, &existing, &self.active_character_name());
         if summary.assets_copied > 0 {
             self.assets = AssetLocator::discover();
@@ -4176,7 +4188,7 @@ impl FurcadiaApp {
         }
         for name in &summary.pounce_added {
             let wire = wire_player_name(name);
-            self.pounce.add_watch(name.clone());
+            self.pounce_mut().add_watch(name.clone());
             if self.is_connected {
                 self.send_raw_cmd(&format!("pounce adduser {wire}"));
             }
@@ -4963,18 +4975,47 @@ impl FurcadiaApp {
             .unwrap_or_default()
     }
 
+    /// Key of an account's Pounce watch list.
+    fn pounce_key(email: &str) -> String {
+        email.trim().to_ascii_lowercase()
+    }
+
+    /// Pounce watch list of the active account.
+    fn pounce(&self) -> &PounceMonitor {
+        let key = Self::pounce_key(&self.active_account_email());
+        self.pounces.get(&key).unwrap_or(&self.pounce_empty)
+    }
+
+    fn pounce_mut(&mut self) -> &mut PounceMonitor {
+        let key = Self::pounce_key(&self.active_account_email());
+        self.pounces.entry(key).or_default()
+    }
+
     /// Copies the login form fields into the active account entry.
     fn store_active_account_fields(&mut self) {
         if self.accounts.is_empty() {
             self.accounts.push(SavedAccount::default());
         }
         let idx = self.active_account_idx.min(self.accounts.len() - 1);
+        let old_key = Self::pounce_key(
+            &self
+                .accounts
+                .get(idx)
+                .map(|account| account.email.clone())
+                .unwrap_or_default(),
+        );
         if let Some(account) = self.accounts.get_mut(idx) {
             account.email = self.email.trim().to_owned();
             account.password = self.password.clone();
             account.remember_email = self.remember_email;
             account.remember_password = self.remember_password;
             account.auto_login = self.auto_login;
+        }
+        let new_key = Self::pounce_key(&self.email);
+        if old_key != new_key {
+            if let Some(monitor) = self.pounces.remove(&old_key) {
+                self.pounces.entry(new_key).or_insert(monitor);
+            }
         }
         // Typing a forgotten email again makes it a live account once more.
         let email = self.email.trim().to_owned();
@@ -9044,18 +9085,18 @@ impl FurcadiaApp {
                 let now = Instant::now();
                 let mut visible_names: Vec<String> = Vec::new();
                 for av in self.world.avatars.values() {
-                    if Some(av.uid) != self.world.self_uid && self.pounce.contains(&av.name) {
+                    if Some(av.uid) != self.world.self_uid && self.pounce().contains(&av.name) {
                         visible_names.push(av.name.clone());
                     }
                 }
                 for name in visible_names {
                     let already_online = self
-                        .pounce
+                        .pounce()
                         .entries()
                         .any(|e| e.name.eq_ignore_ascii_case(&name) && e.status == OnlineStatus::Online);
                     if !already_online {
                         if let Some(PounceEvent::CameOnline(n)) =
-                            self.pounce.handle_online_status(&name, true, now)
+                            self.pounce_mut().handle_online_status(&name, true, now)
                         {
                             self.push_system_line("success", &format!("[Pounce] {n} came ONLINE!"));
                         }
@@ -9067,7 +9108,7 @@ impl FurcadiaApp {
             }
             ServerMessage::OnlineStatus { online, name } => {
                 match self
-                    .pounce
+                    .pounce_mut()
                     .handle_online_status(&name, online, Instant::now())
                 {
                     Some(PounceEvent::CameOnline(n)) => {
@@ -9207,7 +9248,7 @@ impl FurcadiaApp {
                         self.handle_portrait_directive(&raw);
                     }
                     b'?' => {
-                        for ev in self.pounce.apply_server_pounce(&data, Instant::now()) {
+                        for ev in self.pounce_mut().apply_server_pounce(&data, Instant::now()) {
                             match ev {
                                 PounceEvent::CameOnline(n) => {
                                     self.push_system_line(
@@ -9267,7 +9308,7 @@ impl FurcadiaApp {
         for av in self.world.avatars.values() {
             add_name(&av.name);
         }
-        for entry in self.pounce.entries() {
+        for entry in self.pounce().entries() {
             add_name(&entry.name);
         }
         for w in &self.whispers {
@@ -9973,14 +10014,14 @@ impl eframe::App for FurcadiaApp {
                     ctx.request_repaint_after(Duration::from_millis(50));
                 }
             }
-            if let Some(target) = self.pounce.next_due_check(Instant::now()) {
+            if let Some(target) = self.pounce_mut().next_due_check(Instant::now()) {
                 let _ = self
                     .to_net
                     .send(UiToNet::Send(ClientCommand::OnlineCheck(wire_player_name(
                         &target,
                     ))));
             }
-            if self.pounce.has_unknown() {
+            if self.pounce().has_unknown() {
                 ctx.request_repaint_after(Duration::from_millis(45));
             }
         } else if self.reconnecting {
@@ -12685,7 +12726,7 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                     let name = self.watch_input.trim().replace('|', " ");
                     if !name.is_empty() {
                         let wire = wire_player_name(&name);
-                        self.pounce.add_watch(name);
+                        self.pounce_mut().add_watch(name);
                         self.watch_input.clear();
                         self.save_config();
                         if self.is_connected {
@@ -12697,7 +12738,7 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
         });
 
         let rows: Vec<(String, OnlineStatus)> = self
-            .pounce
+            .pounce()
             .sorted_entries()
             .into_iter()
             .map(|e| (e.name.clone(), e.status))
@@ -12795,7 +12836,7 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
         }
         if let Some(name) = to_remove {
             let wire = wire_player_name(&name);
-            self.pounce.remove_watch(&name);
+            self.pounce_mut().remove_watch(&name);
             self.save_config();
             if self.is_connected {
                 self.send_raw_cmd(&format!("pounce remuser {wire}"));
@@ -14661,7 +14702,7 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
         let wire = wire_player_name(peer);
         let peer_ignored = name_is_ignored(&self.ignore_list, peer);
         let watched = self
-            .pounce
+            .pounce()
             .entries()
             .any(|e| e.name.eq_ignore_ascii_case(peer) || wire_player_name(&e.name).eq_ignore_ascii_case(&wire));
         ui.horizontal_wrapped(|ui| {
@@ -14683,7 +14724,7 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
             }
             if watched {
                 if ui.small_button("-Pounce").on_hover_text(format!("Remove {peer} from Pounce")).clicked() {
-                    self.pounce.remove_watch(peer);
+                    self.pounce_mut().remove_watch(peer);
                     self.save_config();
                     if self.is_connected {
                         self.send_raw_cmd(&format!("pounce deluser {wire}"));
@@ -14691,7 +14732,7 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                     self.focus_chat_input = true;
                 }
             } else if ui.small_button("+Pounce").on_hover_text(format!("Add {peer} to Pounce")).clicked() {
-                self.pounce.add_watch(peer.to_owned());
+                self.pounce_mut().add_watch(peer.to_owned());
                 self.save_config();
                 if self.is_connected {
                     self.send_raw_cmd(&format!("pounce adduser {wire}"));
@@ -16543,14 +16584,14 @@ Light: {} | Amb: {} | Elev: {:?}",
     }
 
     fn toggle_pounce_watch(&mut self, display_name: &str, short_name: &str) {
-        if self.pounce.contains(display_name) {
-            self.pounce.remove_watch(display_name);
+        if self.pounce().contains(display_name) {
+            self.pounce_mut().remove_watch(display_name);
             self.save_config();
             if self.is_connected {
                 self.send_raw_cmd(&format!("pounce remuser {short_name}"));
             }
         } else {
-            self.pounce.add_watch(display_name.to_owned());
+            self.pounce_mut().add_watch(display_name.to_owned());
             self.save_config();
             if self.is_connected {
                 self.send_raw_cmd(&format!("pounce adduser {short_name}"));
@@ -16760,7 +16801,7 @@ Light: {} | Amb: {} | Elev: {:?}",
             self.context_menu_avatar = None;
             return;
         }
-        let in_pounce = !target.is_self && self.pounce.contains(&target.display_name);
+        let in_pounce = !target.is_self && self.pounce().contains(&target.display_name);
         let menu_w = 172.0_f32;
         let menu_h = if target.is_self { 245.0_f32 } else { 300.0_f32 };
         let menu_pos = Pos2::new(
@@ -16885,7 +16926,7 @@ Light: {} | Amb: {} | Elev: {:?}",
 
         let accent = self.ui_accent();
         let display_name = snapshot.info.name.replace('|', " ");
-        let in_pounce = self.pounce.contains(&display_name);
+        let in_pounce = self.pounce().contains(&display_name);
         let mut close_card = false;
         let mut action: Option<PlayerMenuAction> = None;
 

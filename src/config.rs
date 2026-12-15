@@ -76,6 +76,8 @@ pub struct SavedAccount {
     pub auto_login: bool,
     /// Last character played on this account.
     pub character: String,
+    /// Pounce watch list of this account.
+    pub watchlist: Vec<String>,
 }
 
 impl Default for SavedAccount {
@@ -87,6 +89,7 @@ impl Default for SavedAccount {
             remember_password: true,
             auto_login: false,
             character: String::new(),
+            watchlist: Vec::new(),
         }
     }
 }
@@ -522,6 +525,9 @@ impl ClientConfig {
     fn apply_shared_settings(&mut self, shared: &Self) {
         self.character = shared.character.clone();
         self.watchlist = shared.watchlist.clone();
+        if let Some(account) = self.accounts.get_mut(self.active_account) {
+            account.watchlist = shared.watchlist.clone();
+        }
         self.logging_enabled = shared.logging_enabled;
         self.log_whispers = shared.log_whispers;
         self.shared_logs_mode = shared.shared_logs_mode;
@@ -702,6 +708,16 @@ impl ClientConfig {
                             .filter(|s| !s.is_empty())
                             .map(ToOwned::to_owned)
                             .collect();
+                    }
+                    "account.watch" => {
+                        if let Some(account) = cfg.accounts.last_mut() {
+                            account.watchlist = v
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(ToOwned::to_owned)
+                                .collect();
+                        }
                     }
                     "logging_enabled" => cfg.logging_enabled = v.trim() != "false",
                     "log_whispers" => cfg.log_whispers = v.trim() != "false",
@@ -953,6 +969,7 @@ impl ClientConfig {
                 remember_password: cfg.remember_password,
                 auto_login: cfg.auto_login,
                 character: cfg.character.clone(),
+                watchlist: Vec::new(),
             });
         }
         if cfg.accounts.is_empty() {
@@ -967,6 +984,14 @@ impl ClientConfig {
         if let Some(email) = active_email_hint.as_deref() {
             if let Some(idx) = cfg.account_index_for_email(email) {
                 cfg.active_account = idx;
+            }
+        }
+        // Older builds stored one watch list for all accounts. It belongs to the
+        // account that was active when the file was written.
+        let legacy_watch = std::mem::take(&mut cfg.watchlist);
+        if let Some(account) = cfg.accounts.get_mut(cfg.active_account) {
+            if account.watchlist.is_empty() {
+                account.watchlist = legacy_watch;
             }
         }
         cfg.sync_legacy_login_from_active_account();
@@ -1136,13 +1161,14 @@ impl ClientConfig {
                 String::new()
             };
             serialized.push_str(&format!(
-                "account.email={}\naccount.password={}\naccount.character={}\naccount.remember_email={}\naccount.remember_password={}\naccount.auto_login={}\n",
+                "account.email={}\naccount.password={}\naccount.character={}\naccount.remember_email={}\naccount.remember_password={}\naccount.auto_login={}\naccount.watch={}\n",
                 strip_nl(&account.email),
                 password,
                 strip_nl(&account.character),
                 account.remember_email,
                 account.remember_password,
                 account.auto_login,
+                strip_nl(&account.watchlist.join(",")),
             ));
         }
         serialized
@@ -1159,6 +1185,7 @@ impl ClientConfig {
         self.remember_email = account.remember_email;
         self.remember_password = account.remember_password;
         self.auto_login = account.auto_login;
+        self.watchlist = account.watchlist;
     }
 
     /// Index of the saved account with this email, compared without case.
@@ -1239,6 +1266,7 @@ mod tests {
                 remember_password: true,
                 auto_login: true,
                 character: "Amala".to_owned(),
+                watchlist: vec!["Alice".to_owned()],
             },
             SavedAccount {
                 email: "two@example.com".to_owned(),
@@ -1247,6 +1275,7 @@ mod tests {
                 remember_password: false,
                 auto_login: false,
                 character: "Tactful".to_owned(),
+                watchlist: vec!["Bob".to_owned(), "Cara".to_owned()],
             },
         ];
         cfg.active_account = 1;
@@ -1262,6 +1291,15 @@ mod tests {
         assert_eq!(parsed.active_account, 1);
         assert_eq!(parsed.email, "two@example.com");
         assert_eq!(parsed.character, "Tactful");
+        // Every account keeps its own Pounce watch list.
+        assert_eq!(parsed.accounts[0].watchlist, vec!["Alice"]);
+        assert_eq!(parsed.accounts[1].watchlist, vec!["Bob", "Cara"]);
+    }
+
+    #[test]
+    fn legacy_watch_list_moves_to_the_active_account() {
+        let cfg = ClientConfig::parse("email=one@example.com\nwatch=Alice,Bob\n");
+        assert_eq!(cfg.accounts[0].watchlist, vec!["Alice", "Bob"]);
     }
 
     #[test]
@@ -1460,6 +1498,7 @@ mod tests {
                 remember_password: true,
                 auto_login: false,
                 character: "Tactful".into(),
+                watchlist: vec!["Alice".into(), "Bob".into()],
             }],
             active_account: 0,
             email: "user@example.com".into(),
