@@ -13366,11 +13366,11 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
             self.execute_player_action(&disp, &short, act);
         }
         if let Some(name) = to_remove {
-            let wire = wire_player_name(&name);
+            let short = shortname_key(&name);
             self.pounce_mut().remove_watch(&name);
             self.save_config();
-            if self.is_connected {
-                self.send_raw_cmd(&format!("pounce remuser {wire}"));
+            if self.is_connected && !short.is_empty() {
+                self.send_raw_cmd(&format!("pounceremove {short}"));
             }
         }
         if let Some(name) = to_glook {
@@ -15255,10 +15255,11 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
             }
             if watched {
                 if ui.small_button("-Pounce").on_hover_text(format!("Remove {peer} from Pounce")).clicked() {
+                    let short = shortname_key(peer);
                     self.pounce_mut().remove_watch(peer);
                     self.save_config();
-                    if self.is_connected {
-                        self.send_raw_cmd(&format!("pounce deluser {wire}"));
+                    if self.is_connected && !short.is_empty() {
+                        self.send_raw_cmd(&format!("pounceremove {short}"));
                     }
                     self.focus_chat_input = true;
                 }
@@ -17116,10 +17117,15 @@ Light: {} | Amb: {} | Elev: {:?}",
 
     fn toggle_pounce_watch(&mut self, display_name: &str, short_name: &str) {
         if self.pounce().contains(display_name) {
+            let short = if short_name.trim().is_empty() {
+                shortname_key(display_name)
+            } else {
+                shortname_key(short_name)
+            };
             self.pounce_mut().remove_watch(display_name);
             self.save_config();
-            if self.is_connected {
-                self.send_raw_cmd(&format!("pounce remuser {short_name}"));
+            if self.is_connected && !short.is_empty() {
+                self.send_raw_cmd(&format!("pounceremove {short}"));
             }
         } else {
             self.pounce_mut().add_watch(display_name.to_owned());
