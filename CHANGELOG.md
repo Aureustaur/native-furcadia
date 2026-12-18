@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.4] - 2026-12-18
+
+### Fixed
+
+- Removing a furre from Pounce now stays gone after a restart. The Remove from Pounce buttons and menu entries now send `pounceremove <shortname>` to the server, as the official Furcadia web client does. Earlier versions sent `pounce remuser` or `pounce deluser`, which the server ignored, so the old Pounce list came back at login.
+
 ## [3.4.3] - 2026-12-15
 
 ### Added
