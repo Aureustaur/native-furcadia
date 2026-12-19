@@ -388,6 +388,63 @@ fn extract_attr_ci(tag: &str, attr: &str) -> Option<String> {
     None
 }
 
+/// Parsed Furcadia whisper wrapper line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedWhisper {
+    /// True for `[ You whisper "body" to Target . ]` (our own outgoing echo).
+    pub outgoing: bool,
+    /// Whisper partner: the target for outgoing echoes, the sender for incoming whispers.
+    pub peer: String,
+    /// Message text without quotes, brackets, or the `to you` suffix.
+    pub body: String,
+}
+
+/// Parses a plain-text Furcadia whisper wrapper line.
+///
+/// Outgoing: `[ You whisper "body" to Target . ]`
+/// Incoming: `[ Peer whispers, "body" to you. ]` (some emotes lack `to you`)
+///
+/// The wrapper shapes are checked directly, so message text like ` whispers,`
+/// or ` to ` cannot move the peer name or cut the body.
+pub fn parse_whisper_line(plain: &str) -> Option<ParsedWhisper> {
+    let s = plain.trim();
+    let unbracketed = s.trim_start_matches('[').trim_end_matches(']').trim();
+    if let Some(rest) = unbracketed.strip_prefix("You whisper ") {
+        let quoted = rest.trim_start().strip_prefix('"')?;
+        let (body, target) = quoted.rsplit_once("\" to ")?;
+        let peer = target.trim().trim_end_matches('.').trim().replace('|', " ");
+        if peer.is_empty() || peer.contains('"') {
+            return None;
+        }
+        return Some(ParsedWhisper {
+            outgoing: true,
+            peer,
+            body: body.to_owned(),
+        });
+    }
+    let inner = s.strip_prefix('[')?.strip_suffix(']')?.trim();
+    let (peer, after) = inner.split_once(" whispers,")?;
+    let peer = peer.trim().replace('|', " ");
+    if peer.is_empty() || peer.contains(['"', ',', '[', ']', ':']) {
+        return None;
+    }
+    let rest = after.trim().strip_prefix('"')?;
+    let body = if let Some(without_suffix) = rest
+        .strip_suffix("to you.")
+        .or_else(|| rest.strip_suffix("to you"))
+    {
+        without_suffix.trim_end().strip_suffix('"')?
+    } else {
+        // Some emote whispers arrive without Furcadia's usual `to you` suffix.
+        &rest[..rest.rfind('"')?]
+    };
+    Some(ParsedWhisper {
+        outgoing: false,
+        peer,
+        body: body.to_owned(),
+    })
+}
+
 fn clean_furcadia_text(text: &str, in_name_tag: bool) -> String {
     if in_name_tag
         || text.starts_with("(You see ")
@@ -397,9 +454,16 @@ fn clean_furcadia_text(text: &str, in_name_tag: bool) -> String {
         return text.replace('|', " ");
     }
     if let Some(idx) = text.find(" whispers,") {
-        let mut out = text[..idx].replace('|', " ");
-        out.push_str(&text[idx..]);
-        return out;
+        let speaker = text[..idx].trim_start().trim_start_matches('[').trim();
+        let speaker_like = !speaker.is_empty()
+            && speaker.chars().all(|ch| {
+                ch.is_alphanumeric() || matches!(ch, ' ' | '|' | '\'' | '-' | '_' | '.')
+            });
+        if speaker_like {
+            let mut out = text[..idx].replace('|', " ");
+            out.push_str(&text[idx..]);
+            return out;
+        }
     }
     text.to_owned()
 }
@@ -537,6 +601,56 @@ mod tests {
 
         let no_double = parse_chat_line("&amp;#39;");
         assert_eq!(no_double.to_plain_text(), "&#39;");
+    }
+
+    #[test]
+    fn parse_whisper_line_ignores_body_text_and_speech_lookalikes() {
+        let outgoing = parse_whisper_line(
+            r#"[ You whisper "Aureus K'Tharr smiles and whispers, 'stay close' to him." to Moridin . ]"#,
+        )
+        .unwrap();
+        assert!(outgoing.outgoing);
+        assert_eq!(outgoing.peer, "Moridin");
+        assert_eq!(
+            outgoing.body,
+            "Aureus K'Tharr smiles and whispers, 'stay close' to him."
+        );
+
+        let quoted =
+            parse_whisper_line(r#"[ You whisper "She said "go to him" to me." to Moridin . ]"#)
+                .unwrap();
+        assert_eq!(quoted.peer, "Moridin");
+        assert_eq!(quoted.body, r#"She said "go to him" to me."#);
+
+        let incoming = parse_whisper_line(
+            r#"[ Alty|Bunnie whispers, "I said to you: hello." to you. ]"#,
+        )
+        .unwrap();
+        assert!(!incoming.outgoing);
+        assert_eq!(incoming.peer, "Alty Bunnie");
+        assert_eq!(incoming.body, "I said to you: hello.");
+
+        let no_suffix = parse_whisper_line(r#"[ Alty|Bunnie whispers, ":smiles." ]"#).unwrap();
+        assert_eq!(no_suffix.peer, "Alty Bunnie");
+        assert_eq!(no_suffix.body, ":smiles.");
+
+        assert!(parse_whisper_line(
+            r#"[ Aureus K'Tharr says, 'Alice whispers, "hi" to you.' ]"#
+        )
+        .is_none());
+        assert!(
+            parse_whisper_line(r#"Aureus K'Tharr says, 'Alice whispers, "hi" to you.'"#).is_none()
+        );
+    }
+
+    #[test]
+    fn speech_mentioning_whispers_keeps_pipe_separators() {
+        let raw = "<font color='myspeech'><name shortname='aureus'>Aureus|K'Tharr</name> says, 'Bob|Smith whispers, hi to you.'</font>";
+        let parsed = parse_chat_line(raw);
+        assert_eq!(
+            parsed.to_plain_text(),
+            "Aureus K'Tharr says, 'Bob|Smith whispers, hi to you.'"
+        );
     }
 
     #[test]

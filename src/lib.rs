@@ -23,7 +23,10 @@ pub mod world;
 
 pub use assets::{AssetLocator, Palette};
 pub use auth::{fetch_account_characters, parse_clogin_xml, AccountInfo, AuthError, CharacterSummary};
-pub use chat::{parse_chat_line, unescape_html, ChatLine, ChatSpan, ChatStyle};
+pub use chat::{
+    parse_chat_line, parse_whisper_line, unescape_html, ChatLine, ChatSpan, ChatStyle,
+    ParsedWhisper,
+};
 pub use client::{ClientError, ConnectionConfig, FurcadiaClient, SessionState};
 pub use config::{ClientConfig, SavedAccount};
 pub use dragonspeak::{DsArg, DsCategory, DsError, DsLine, DsScript, DsTrigger};

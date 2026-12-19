@@ -83,7 +83,7 @@ use furcadia_client::{
         load_shared_whisper_log, load_whisper_log, peer_shortname_key, prune_old_logs,
         SHARED_LOG_GROUP,
     },
-    parse_chat_line,
+    parse_chat_line, parse_whisper_line,
     tray::{spawn_tray, TrayAction, TrayHandle},
     unescape_html,
     win_import::{discover_default_windows_furcadia_dirs, import_windows_furcadia_dir},
@@ -18830,19 +18830,7 @@ fn parse_cookie_counts(plain: &str) -> (Option<u32>, Option<u32>) {
 }
 
 fn extract_whisper_peer(plain: &str) -> Option<String> {
-    let s = plain.trim();
-    if let Some(idx) = s.find(" whispers,") {
-        let before = s[..idx].trim().trim_start_matches('[').trim().replace('|', " ");
-        if !before.is_empty() {
-            return Some(before);
-        }
-    }
-    if let Some((target, _)) = extract_outgoing_whisper_echo(s) {
-        if !target.trim().is_empty() {
-            return Some(target.trim().to_owned());
-        }
-    }
-    None
+    parse_whisper_line(plain).map(|whisper| whisper.peer)
 }
 
 /// Resolves a character's custom portrait `pp<id>`, preferring known server `]&` IDs
@@ -19106,31 +19094,6 @@ fn normalize_whisper_body(message: &str) -> String {
     parse_chat_line(message).to_plain_text().trim().to_owned()
 }
 
-fn extract_outgoing_whisper_echo(plain: &str) -> Option<(String, String)> {
-    let s = plain
-        .trim()
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .trim();
-    let start = s.find("You whisper ")?;
-    let rest = &s[start..];
-    let to_idx = rest.rfind(" to ")?;
-    let quoted = rest[..to_idx]
-        .trim()
-        .strip_prefix("You whisper ")?
-        .trim();
-    let body = quoted
-        .strip_prefix('"')
-        .and_then(|text| text.strip_suffix('"'))
-        .unwrap_or(quoted);
-    let target = rest[to_idx + 4..]
-        .trim()
-        .trim_end_matches('.')
-        .trim()
-        .replace('|', " ");
-    (!target.is_empty()).then(|| (target, body.to_owned()))
-}
-
 /// Formats a whisper line for a dedicated peer whisper tab/window in regular chat style
 /// (stripping the `[ You whisper "..." to Peer . ]` / `[ Peer whispers, "..." to you. ]` wrapper).
 fn is_whisper_emote(text: &str) -> bool {
@@ -19181,43 +19144,11 @@ fn format_whisper_tab_line(
     plain: &str,
     fallback: &ChatLine,
 ) -> ChatLine {
-    let s = plain.trim().trim_start_matches('[').trim_end_matches(']').trim();
-    let (speaker, body) = if let Some(rest) = s.strip_prefix("You whisper ") {
-        if let Some(to_idx) = rest.rfind(" to ") {
-            let quoted = rest[..to_idx].trim();
-            let inner = quoted
-                .strip_prefix('"')
-                .and_then(|q| q.strip_suffix('"'))
-                .unwrap_or(quoted);
-            (self_name, inner)
-        } else {
-            return fallback.clone();
-        }
-    } else if let Some(w_idx) = s.find(" whispers,") {
-        let after = s[w_idx + " whispers,".len()..].trim();
-        if let Some(to_idx) = after.rfind(" to you") {
-            let quoted = after[..to_idx].trim();
-            let inner = quoted
-                .strip_prefix('"')
-                .and_then(|q| q.strip_suffix('"'))
-                .unwrap_or(quoted);
-            (peer, inner)
-        } else if let Some(quoted) = after.strip_prefix('"') {
-            // Some emote whispers arrive without Furcadia's usual `to you`
-            // suffix. Recover the quoted body instead of displaying the raw
-            // server wrapper as a normal chat line.
-            let inner = quoted
-                .rfind('"')
-                .map(|end| &quoted[..end])
-                .unwrap_or(quoted)
-                .trim();
-            (peer, inner)
-        } else {
-            return fallback.clone();
-        }
-    } else {
+    let Some(parsed) = parse_whisper_line(plain) else {
         return fallback.clone();
     };
+    let speaker = if parsed.outgoing { self_name } else { peer };
+    let body = parsed.body;
 
     let trimmed = body.trim();
     let speaker_disp = speaker.replace('|', " ");
@@ -23025,10 +22956,44 @@ mod tests {
     fn outgoing_whisper_echo_extracts_trimmed_target_and_message() {
         let plain = r#"[ You whisper "I wanted to say hello." to Alty|Bunnie . ]"#;
         assert_eq!(extract_whisper_peer(plain).as_deref(), Some("Alty Bunnie"));
+        let parsed = parse_whisper_line(plain).unwrap();
+        assert!(parsed.outgoing);
+        assert_eq!(parsed.peer, "Alty Bunnie");
+        assert_eq!(parsed.body, "I wanted to say hello.");
+    }
+
+    #[test]
+    fn outgoing_whisper_echo_with_whispers_in_body_keeps_real_target() {
+        let plain = r#"[ You whisper "Aureus K'Tharr smiles and whispers, 'stay close' to him." to Moridin . ]"#;
+        assert_eq!(extract_whisper_peer(plain).as_deref(), Some("Moridin"));
+        let parsed = parse_whisper_line(plain).unwrap();
+        assert_eq!(parsed.peer, "Moridin");
         assert_eq!(
-            extract_outgoing_whisper_echo(plain),
-            Some(("Alty Bunnie".to_owned(), "I wanted to say hello.".to_owned()))
+            parsed.body,
+            "Aureus K'Tharr smiles and whispers, 'stay close' to him."
         );
+
+        let incoming = r#"[ Alty Bunnie whispers, "You whisper hi to me?" to you. ]"#;
+        assert_eq!(extract_whisper_peer(incoming).as_deref(), Some("Alty Bunnie"));
+
+        // Normal speech that mentions ` whispers,` must stay in main chat.
+        let speech = r#"[ Aureus K'Tharr says, 'Alice whispers, "hi" to you.' ]"#;
+        assert_eq!(extract_whisper_peer(speech), None);
+        let plain_speech = r#"Aureus K'Tharr says, 'Alice whispers, "hi" to you.'"#;
+        assert_eq!(extract_whisper_peer(plain_speech), None);
+
+        // Body text with quotes, ` to `, and ` to you` must not move the peer.
+        let quoted_body = r#"[ You whisper "She said "go to him" to me." to Moridin . ]"#;
+        assert_eq!(extract_whisper_peer(quoted_body).as_deref(), Some("Moridin"));
+        let quoted_parts = parse_whisper_line(quoted_body).unwrap();
+        assert_eq!(quoted_parts.peer, "Moridin");
+        assert_eq!(quoted_parts.body, r#"She said "go to him" to me."#);
+
+        let incoming_to_you =
+            r#"[ Alty Bunnie whispers, "I said to you: hello." to you. ]"#;
+        let incoming_parts = parse_whisper_line(incoming_to_you).unwrap();
+        assert_eq!(incoming_parts.peer, "Alty Bunnie");
+        assert_eq!(incoming_parts.body, "I said to you: hello.");
     }
 
     #[test]

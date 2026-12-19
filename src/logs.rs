@@ -288,41 +288,11 @@ fn is_whisper_emote(body: &str) -> bool {
 ///
 /// If `text` does not match a Furcadia server whisper wrapper, it is returned unchanged.
 pub fn format_whisper_log_text(character: &str, peer: &str, text: &str) -> String {
-    let s = text.trim().trim_start_matches('[').trim_end_matches(']').trim();
-    let (speaker, body) = if let Some(rest) = s.strip_prefix("You whisper ") {
-        let Some(to_idx) = rest.rfind(" to ") else {
-            return text.to_owned();
-        };
-        let quoted = rest[..to_idx].trim();
-        let inner = quoted
-            .strip_prefix('"')
-            .and_then(|q| q.strip_suffix('"'))
-            .unwrap_or(quoted);
-        (character, inner)
-    } else if let Some(w_idx) = s.find(" whispers,") {
-        let after = s[w_idx + " whispers,".len()..].trim();
-        if let Some(to_idx) = after.rfind(" to you") {
-            let quoted = after[..to_idx].trim();
-            let inner = quoted
-                .strip_prefix('"')
-                .and_then(|q| q.strip_suffix('"'))
-                .unwrap_or(quoted);
-            (peer, inner)
-        } else if let Some(quoted) = after.strip_prefix('"') {
-            let inner = quoted
-                .rfind('"')
-                .map(|end| &quoted[..end])
-                .unwrap_or(quoted)
-                .trim();
-            (peer, inner)
-        } else {
-            return text.to_owned();
-        }
-    } else {
+    let Some(parsed) = crate::chat::parse_whisper_line(text) else {
         return text.to_owned();
     };
-
-    let trimmed = body.trim();
+    let speaker = if parsed.outgoing { character } else { peer };
+    let trimmed = parsed.body.trim();
     let speaker_disp = speaker.trim().replace('|', " ");
     let speaker_space = speaker_disp.to_ascii_lowercase();
     let speaker_pipe = speaker.trim().replace(' ', "|").to_ascii_lowercase();
@@ -1079,6 +1049,30 @@ mod tests {
                 "[ Aeryx whispers, \"Aeryx growls playfully.\" to you. ]"
             ),
             "* Aeryx growls playfully."
+        );
+        assert_eq!(
+            format_whisper_log_text(
+                "Amala|Devi",
+                "Aeryx",
+                "[ You whisper \"She whispers, 'stay close' to him.\" to Aeryx. ]"
+            ),
+            "Amala Devi: She whispers, 'stay close' to him."
+        );
+        assert_eq!(
+            format_whisper_log_text(
+                "Amala|Devi",
+                "Aeryx",
+                "[ Aeryx whispers, \"I said to you: hello.\" to you. ]"
+            ),
+            "Aeryx: I said to you: hello."
+        );
+        assert_eq!(
+            format_whisper_log_text(
+                "Amala|Devi",
+                "Aeryx",
+                "Aureus says, 'Alice whispers, \"hi\" to you.'"
+            ),
+            "Aureus says, 'Alice whispers, \"hi\" to you.'"
         );
     }
 
