@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.5] - 2026-12-19
+
+### Fixed
+
+- Whispers with text like `whispers,`, ` to `, ` to you`, or quotes no longer open a wrong whisper tab named after the message text. Outgoing whisper echoes, incoming whispers, whisper tab lines, and whisper log files now share one parser that reads the server wrapper shape, so message text cannot change the peer name or cut the message body. Normal speech that mentions ` whispers,` stays in Main Chat.
+
 ## [3.4.4] - 2026-12-18
 
 ### Fixed

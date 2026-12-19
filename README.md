@@ -6,7 +6,7 @@
 
   **A fast, standalone native desktop client for exploring Furcadia dreams, trading, roleplaying, and keeping up with the people you know — on Linux, Windows, and macOS, with no Wine required.**
 
-  [![Version: v3.4.4](https://img.shields.io/badge/Version-v3.4.4-success.svg)](https://github.com/Aureustaur/native-furcadia/releases)
+  [![Version: v3.4.5](https://img.shields.io/badge/Version-v3.4.5-success.svg)](https://github.com/Aureustaur/native-furcadia/releases)
   [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0-blue.svg)](LICENSE)
   [![Platform: Linux | Windows | macOS](https://img.shields.io/badge/Platform-Linux_%7C_Windows_%7C_macOS-orange.svg)](#get-the-client)
   [![Stack: Rust | egui](https://img.shields.io/badge/Stack-Rust_%7C_egui-red.svg)](#why-native-furcadia)
@@ -255,6 +255,8 @@ Local configuration is stored at `~/.config/furcadia-native/config.ini` on Linux
 - Because Furcadia's game server uses a legacy/expired TLS certificate, the client displays a clear connection notice in both the GUI and CLI when certificate verification is bypassed for game-server compatibility.
 
 ## Project status
+
+Release 3.4.5 fixes whisper tabs and whisper logs. Whispers with text like `whispers,`, ` to `, ` to you`, or quotes no longer open a new tab named after the message text. Incoming whispers, outgoing echoes, tab lines, and log files now use one parser that checks the server wrapper shape, so message text stays inside the message. Normal speech that mentions ` whispers,` stays in Main Chat.
 
 Release 3.4.4 fixes Pounce removal. Removing a furre from the Pounce list now sends the correct `pounceremove` command to the server, so the furre does not come back at the next login or app restart. The Remove from Pounce buttons and menu entries all use this command.
 
