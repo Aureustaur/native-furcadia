@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.6] - 2026-12-23
+
+### Added
+
+- Highlight text in the chat input box, click **Link**, paste a URL, and press `Enter` or click **Insert** to wrap the selected text as a link.
+- The `B`, `I`, and `U` toolbar buttons and `Ctrl+Shift+B`/`I`/`U` shortcuts now wrap highlighted text in place (or insert an empty tag pair with the cursor inside).
+
+### Fixed
+
+- Outgoing chat links now use Furcadia's native single-quoted `<a href='...'>label</a>` wire format (matching `Furcadia.exe`'s chat serializer), with automatic scheme normalization for bare domains, percent-encoding for spaces/quotes/non-ASCII characters, and rejection of unsafe URL schemes.
+- Whisper tabs and detached whisper windows now preserve clickable links, formatting tags, and inline images instead of stripping them to plain text.
+- Embedded newlines in chat/whisper input are collapsed to spaces before sending, and protocol encoding errors report a status message instead of disconnecting the session.
+- `F8` / `Ctrl+R` now searches the active whisper tab before Main Chat, skips `name://` and `command://` spans, and normalizes URLs before opening.
+- Guarded `Ctrl+U` with `!shift` and `Shift/Ctrl+ArrowLeft/Right` with `!wants_text` so keyboard formatting and text selection do not trigger game actions or turn the avatar.
+
 ## [3.4.5] - 2026-12-19
 
 ### Fixed

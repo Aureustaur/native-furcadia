@@ -6,8 +6,8 @@ Only the latest release receives security patches.
 
 | Version | Supported |
 | ------- | --------- |
-| 3.2.x   | Yes       |
-| < 3.2   | No        |
+| 3.4.x   | Yes       |
+| < 3.4   | No        |
 
 ## Reporting a Vulnerability
 
