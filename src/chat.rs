@@ -375,15 +375,44 @@ fn handle_tag(
 }
 
 fn extract_attr_ci(tag: &str, attr: &str) -> Option<String> {
-    let lower = tag.to_ascii_lowercase();
-    for quote in ['\'', '"'] {
-        let pattern = format!("{attr}={quote}");
-        if let Some(start) = lower.find(&pattern) {
-            let val_start = start + pattern.len();
-            if let Some(end) = tag[val_start..].find(quote) {
-                return Some(unescape_html(&tag[val_start..val_start + end]));
+    let bytes = tag.as_bytes();
+    let attr_bytes = attr.as_bytes();
+    if attr_bytes.is_empty() || bytes.len() < attr_bytes.len() + 1 {
+        return None;
+    }
+    let mut i = 0usize;
+    while i + attr_bytes.len() <= bytes.len() {
+        let boundary_ok = i == 0 || bytes[i - 1].is_ascii_whitespace();
+        if boundary_ok && bytes[i..i + attr_bytes.len()].eq_ignore_ascii_case(attr_bytes) {
+            let mut j = i + attr_bytes.len();
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'=' {
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j >= bytes.len() {
+                    return None;
+                }
+                let value = if bytes[j] == b'\'' || bytes[j] == b'"' {
+                    let quote = bytes[j];
+                    let val_start = j + 1;
+                    let rel_end = bytes[val_start..].iter().position(|&b| b == quote)?;
+                    &tag[val_start..val_start + rel_end]
+                } else {
+                    let val_start = j;
+                    let rel_end = bytes[val_start..]
+                        .iter()
+                        .position(|&b| b.is_ascii_whitespace() || b == b'>')
+                        .unwrap_or(bytes.len() - val_start);
+                    &tag[val_start..val_start + rel_end]
+                };
+                return Some(unescape_html(value));
             }
         }
+        i += 1;
     }
     None
 }
@@ -407,6 +436,14 @@ pub struct ParsedWhisper {
 /// The wrapper shapes are checked directly, so message text like ` whispers,`
 /// or ` to ` cannot move the peer name or cut the body.
 pub fn parse_whisper_line(plain: &str) -> Option<ParsedWhisper> {
+    parse_whisper_line_with_range(plain).map(|(whisper, _)| whisper)
+}
+
+/// Same as [`parse_whisper_line`], also returning the exact UTF-8 byte range of
+/// the raw message body inside `plain`.
+pub fn parse_whisper_line_with_range(
+    plain: &str,
+) -> Option<(ParsedWhisper, std::ops::Range<usize>)> {
     let s = plain.trim();
     let unbracketed = s.trim_start_matches('[').trim_end_matches(']').trim();
     if let Some(rest) = unbracketed.strip_prefix("You whisper ") {
@@ -416,11 +453,15 @@ pub fn parse_whisper_line(plain: &str) -> Option<ParsedWhisper> {
         if peer.is_empty() || peer.contains('"') {
             return None;
         }
-        return Some(ParsedWhisper {
-            outgoing: true,
-            peer,
-            body: body.to_owned(),
-        });
+        let start = body.as_ptr() as usize - plain.as_ptr() as usize;
+        return Some((
+            ParsedWhisper {
+                outgoing: true,
+                peer,
+                body: body.to_owned(),
+            },
+            start..start + body.len(),
+        ));
     }
     let inner = s.strip_prefix('[')?.strip_suffix(']')?.trim();
     let (peer, after) = inner.split_once(" whispers,")?;
@@ -438,11 +479,15 @@ pub fn parse_whisper_line(plain: &str) -> Option<ParsedWhisper> {
         // Some emote whispers arrive without Furcadia's usual `to you` suffix.
         &rest[..rest.rfind('"')?]
     };
-    Some(ParsedWhisper {
-        outgoing: false,
-        peer,
-        body: body.to_owned(),
-    })
+    let start = body.as_ptr() as usize - plain.as_ptr() as usize;
+    Some((
+        ParsedWhisper {
+            outgoing: false,
+            peer,
+            body: body.to_owned(),
+        },
+        start..start + body.len(),
+    ))
 }
 
 fn clean_furcadia_text(text: &str, in_name_tag: bool) -> String {
@@ -680,5 +725,61 @@ mod tests {
             parsed_alpha.to_plain_text(),
             "[ You whisper \"hi <foo\" to Bob. ]"
         );
+    }
+
+    #[test]
+    fn extract_attr_ci_handles_quotes_spaces_unquoted_and_boundaries() {
+        let cases = [
+            (
+                r#"<a href="https://example.com/a">double</a>"#,
+                Some("https://example.com/a"),
+            ),
+            (
+                "<a href='https://example.com/b'>single</a>",
+                Some("https://example.com/b"),
+            ),
+            (
+                r#"<A HREF = "https://example.com/c">spaced</A>"#,
+                Some("https://example.com/c"),
+            ),
+            (
+                "<a href=https://example.com/d>unquoted</a>",
+                Some("https://example.com/d"),
+            ),
+            (
+                r#"<a data-href="https://evil.example" href="https://good.example">ok</a>"#,
+                Some("https://good.example"),
+            ),
+            (r#"<a data-href="https://ignored.example">nope</a>"#, None),
+        ];
+        for (raw, expected) in cases {
+            let parsed = parse_chat_line(raw);
+            let got = parsed.spans.iter().find_map(|s| match s {
+                ChatSpan::Text { style, .. } => style.link.as_deref(),
+                ChatSpan::Image { .. } => None,
+            });
+            assert_eq!(got, expected, "input: {raw}");
+        }
+    }
+
+    #[test]
+    fn parse_whisper_line_with_range_tracks_exact_body_bytes() {
+        let outgoing = r#"[ You whisper "café ☕ check this" to Moridin . ]"#;
+        let (parsed, range) = parse_whisper_line_with_range(outgoing).unwrap();
+        assert!(parsed.outgoing);
+        assert_eq!(&outgoing[range], parsed.body);
+
+        let incoming = r#"[ Alty|Bunnie whispers, "héllo world" to you. ]"#;
+        let (parsed_in, range_in) = parse_whisper_line_with_range(incoming).unwrap();
+        assert!(!parsed_in.outgoing);
+        assert_eq!(&incoming[range_in], parsed_in.body);
+
+        let quoted = r#"[ You whisper "She said "go to him" to me." to Moridin . ]"#;
+        let (parsed_q, range_q) = parse_whisper_line_with_range(quoted).unwrap();
+        assert_eq!(&quoted[range_q], parsed_q.body);
+
+        let no_suffix = r#"[ Alty|Bunnie whispers, ":smiles ✨" ]"#;
+        let (parsed_ns, range_ns) = parse_whisper_line_with_range(no_suffix).unwrap();
+        assert_eq!(&no_suffix[range_ns], parsed_ns.body);
     }
 }

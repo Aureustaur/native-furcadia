@@ -300,7 +300,8 @@ fn ensure_single_line(s: &str) -> Result<(), ProtocolError> {
 /// literal `<` (such as `>.<`, `<3`, `a < b`, or `<blushes>`) breaks the
 /// server's surrounding `<name>`/`</font>` tags unless entity-escaped on the
 /// wire. Preserve player formatting tags (`<b>`, `<i>`, `<u>`, `<strong>`,
-/// `<em>`, `<a href=...>`, and their closing tags).
+/// `<em>`, `<a href=...>`, and their closing tags), normalizing double-quoted
+/// `href="..."` to Furcadia's native single-quoted `href='...'`.
 fn escape_chat_markup(text: &str) -> String {
     if !text.contains('<') {
         return text.to_owned();
@@ -312,9 +313,9 @@ fn escape_chat_markup(text: &str) -> String {
         let after_lt = &rest[lt + 1..];
         if let Some(gt) = after_lt.find('>') {
             let inside = &after_lt[..gt];
-            if is_allowed_chat_tag(inside) {
+            if let Some(normalized) = normalize_outgoing_chat_tag(inside) {
                 out.push('<');
-                out.push_str(inside);
+                out.push_str(&normalized);
                 out.push('>');
                 rest = &after_lt[gt + 1..];
                 continue;
@@ -327,27 +328,54 @@ fn escape_chat_markup(text: &str) -> String {
     out
 }
 
-fn is_allowed_chat_tag(inside: &str) -> bool {
+fn normalize_outgoing_chat_tag(inside: &str) -> Option<String> {
     if inside.is_empty() || inside.contains('<') {
-        return false;
+        return None;
     }
     let trimmed = inside.trim();
     if let Some(closing) = trimmed.strip_prefix('/') {
         let name = closing.trim().to_ascii_lowercase();
-        return matches!(name.as_str(), "b" | "i" | "u" | "strong" | "em" | "a");
+        return matches!(name.as_str(), "b" | "i" | "u" | "strong" | "em" | "a")
+            .then(|| inside.to_owned());
     }
     let lower = trimmed.to_ascii_lowercase();
     if matches!(lower.as_str(), "b" | "i" | "u" | "strong" | "em") {
-        return true;
+        return Some(inside.to_owned());
     }
-    if let Some(rest) = lower.strip_prefix('a') {
-        return rest
-            .chars()
-            .next()
-            .is_some_and(|ch| ch.is_ascii_whitespace())
-            && rest.contains("href=");
+    let bytes = inside.as_bytes();
+    let start = bytes.iter().position(|b| !b.is_ascii_whitespace())?;
+    if !bytes[start].eq_ignore_ascii_case(&b'a') {
+        return None;
     }
-    false
+    let after_a = start + 1;
+    if after_a >= bytes.len() || !bytes[after_a].is_ascii_whitespace() {
+        return None;
+    }
+    let mut i = after_a;
+    while i + 5 <= bytes.len() {
+        let boundary_ok = bytes[i - 1].is_ascii_whitespace();
+        if boundary_ok && bytes[i..i + 5].eq_ignore_ascii_case(b"href=") {
+            let val_pos = i + 5;
+            if val_pos < bytes.len() && bytes[val_pos] == b'"' {
+                let url_start = val_pos + 1;
+                if let Some(rel_end) = bytes[url_start..].iter().position(|&b| b == b'"') {
+                    let url_end = url_start + rel_end;
+                    let url = &inside[url_start..url_end];
+                    let escaped_url = url.replace('\'', "%27");
+                    let mut normalized = String::with_capacity(inside.len() + 4);
+                    normalized.push_str(&inside[..val_pos]);
+                    normalized.push('\'');
+                    normalized.push_str(&escaped_url);
+                    normalized.push('\'');
+                    normalized.push_str(&inside[url_end + 1..]);
+                    return Some(normalized);
+                }
+            }
+            return Some(inside.to_owned());
+        }
+        i += 1;
+    }
+    None
 }
 
 const PW_BASE_INFO: &str = "IP=192.168.0.3 H=155d414c R=16587 D=2087772 U=8242621 T=bcgfefdfa M=1600x900 V=31.2-Final ";
@@ -813,6 +841,31 @@ mod tests {
                 .encode()
                 .unwrap(),
             "\"<a href='https://example.com'>hi</a> &lt;blushes>\n"
+        );
+        assert_eq!(
+            ClientCommand::Say(
+                "<a href=\"https://example.com\">click here</a>".into()
+            )
+            .encode()
+            .unwrap(),
+            "\"<a href='https://example.com'>click here</a>\n"
+        );
+        assert_eq!(
+            ClientCommand::Whisper {
+                target: "Harry|Hardacre".into(),
+                message: "visit <a href=\"furc://vinca/\">Vinca</a> for a < b".into(),
+            }
+            .encode()
+            .unwrap(),
+            "wh Harry|Hardacre visit <a href='furc://vinca/'>Vinca</a> for a &lt; b\n"
+        );
+        assert_eq!(
+            ClientCommand::Say(
+                "<a href=\"https://example.com/it's\">a < b</a>".into()
+            )
+            .encode()
+            .unwrap(),
+            "\"<a href='https://example.com/it%27s'>a &lt; b</a>\n"
         );
     }
 }

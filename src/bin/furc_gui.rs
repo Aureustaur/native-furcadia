@@ -83,7 +83,7 @@ use furcadia_client::{
         load_shared_whisper_log, load_whisper_log, peer_shortname_key, prune_old_logs,
         SHARED_LOG_GROUP,
     },
-    parse_chat_line, parse_whisper_line,
+    parse_chat_line, parse_whisper_line, parse_whisper_line_with_range,
     tray::{spawn_tray, TrayAction, TrayHandle},
     unescape_html,
     win_import::{discover_default_windows_furcadia_dirs, import_windows_furcadia_dir},
@@ -2593,6 +2593,10 @@ struct FurcadiaApp {
     link_builder_open: bool,
     link_url_input: String,
     link_label_input: String,
+    link_insert_range: Option<(usize, usize, String)>,
+    link_builder_error: Option<String>,
+    focus_link_url_input: bool,
+    chat_input_pending_cursor: Option<usize>,
     last_visible_avatar_count: usize,
     music_child: Option<std::process::Child>,
     help_open: bool,
@@ -3276,6 +3280,10 @@ impl FurcadiaApp {
             link_builder_open: false,
             link_url_input: String::new(),
             link_label_input: String::new(),
+            link_insert_range: None,
+            link_builder_error: None,
+            focus_link_url_input: false,
+            chat_input_pending_cursor: None,
             last_visible_avatar_count: 0,
             music_child: None,
             help_open: false,
@@ -4537,6 +4545,11 @@ impl FurcadiaApp {
         let old_main_chat_draft = std::mem::take(&mut self.main_chat_draft);
         let old_pending_whisper_echoes = std::mem::take(&mut self.pending_whisper_echoes);
         self.chat_input.clear();
+        self.link_builder_open = false;
+        self.link_insert_range = None;
+        self.link_builder_error = None;
+        self.focus_link_url_input = false;
+        self.chat_input_pending_cursor = None;
         let old_dream_dir = self.current_dream_dir.take();
         let old_dream_url = self.current_dream_url.take();
         let old_pending_dream_modern = self.pending_dream_modern.take();
@@ -4672,6 +4685,11 @@ impl FurcadiaApp {
         self.main_chat_draft = target.main_chat_draft;
         self.pending_whisper_echoes = target.pending_whisper_echoes;
         self.load_active_chat_draft();
+        self.link_builder_open = false;
+        self.link_insert_range = None;
+        self.link_builder_error = None;
+        self.focus_link_url_input = false;
+        self.chat_input_pending_cursor = None;
         self.spell_seq = self.spell_seq.wrapping_add(1);
         self.spell_dirty_at = None;
         self.spell_misspelled.clear();
@@ -8892,6 +8910,11 @@ impl FurcadiaApp {
         self.save_active_chat_draft();
         self.active_chat_tab = target;
         self.load_active_chat_draft();
+        self.link_builder_open = false;
+        self.link_insert_range = None;
+        self.link_builder_error = None;
+        self.focus_link_url_input = false;
+        self.chat_input_pending_cursor = None;
         self.chat_pinned_to_bottom = true;
         self.chat_scroll_to_bottom = true;
         self.spell_seq = self.spell_seq.wrapping_add(1);
@@ -9403,7 +9426,8 @@ impl FurcadiaApp {
     }
 
     fn send_chat_input(&mut self) {
-        let mut raw = self.chat_input.trim().to_owned();
+        let mut raw = self.chat_input.replace(['\r', '\n'], " ");
+        raw = raw.trim().to_owned();
         if raw.is_empty() || !self.is_connected {
             return;
         }
@@ -13566,7 +13590,11 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                                         .lost_focus()
                                         && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                     if (send_clicked || enter) && !w.input.trim().is_empty() {
-                                        send_msg = Some(w.input.trim().to_owned());
+                                        let cleaned = w.input.replace(['\r', '\n'], " ");
+                                        let trimmed = cleaned.trim();
+                                        if !trimmed.is_empty() {
+                                            send_msg = Some(trimmed.to_owned());
+                                        }
                                         w.input.clear();
                                     }
                                 });
@@ -14734,7 +14762,7 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
         let mut toggle_font = false;
         let mut toggle_help = false;
         let mut clear_input = false;
-        let mut insert_tag: Option<&'static str> = None;
+        let mut insert_tag: Option<(&'static str, &'static str)> = None;
         let mut recall_mode: u8 = 0; // 1=sent, 2=wh_target, 3=wh_recv
         let mut move_dir: Option<u8> = None;
         let wants_text = ctx.wants_keyboard_input();
@@ -14748,7 +14776,7 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                 toggle_help = true;
             } else if i.key_pressed(egui::Key::F2) || (ctrl && i.key_pressed(egui::Key::G)) {
                 raw_cmd = Some("get");
-            } else if i.key_pressed(egui::Key::F3) || (ctrl && i.key_pressed(egui::Key::U)) {
+            } else if i.key_pressed(egui::Key::F3) || (ctrl && !shift && i.key_pressed(egui::Key::U)) {
                 raw_cmd = Some("use");
             } else if i.key_pressed(egui::Key::F4) {
                 send_who = true;
@@ -14777,11 +14805,11 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
             } else if ctrl && i.key_pressed(egui::Key::F) {
                 toggle_font = true;
             } else if ctrl && shift && i.key_pressed(egui::Key::B) {
-                insert_tag = Some("<b></b>");
+                insert_tag = Some(("<b>", "</b>"));
             } else if ctrl && shift && i.key_pressed(egui::Key::I) {
-                insert_tag = Some("<i></i>");
+                insert_tag = Some(("<i>", "</i>"));
             } else if ctrl && shift && i.key_pressed(egui::Key::U) {
-                insert_tag = Some("<u></u>");
+                insert_tag = Some(("<u>", "</u>"));
             } else if ctrl && !shift && i.key_pressed(egui::Key::I) {
                 recall_mode = 1;
             } else if ctrl && !shift && i.key_pressed(egui::Key::J) {
@@ -14791,43 +14819,45 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
             } else if ctrl && !shift && i.key_pressed(egui::Key::B) {
                 raw_cmd = Some("goback");
             } else if ctrl && shift && i.key_pressed(egui::Key::Num1) {
-                insert_tag = Some("#SK");
+                insert_tag = Some(("#SK", ""));
             } else if ctrl && shift && i.key_pressed(egui::Key::Num2) {
-                insert_tag = Some("#SL");
+                insert_tag = Some(("#SL", ""));
             } else if ctrl && shift && i.key_pressed(egui::Key::Num3) {
-                insert_tag = Some("#SM");
+                insert_tag = Some(("#SM", ""));
             } else if ctrl && shift && i.key_pressed(egui::Key::Num4) {
-                insert_tag = Some("#SN");
+                insert_tag = Some(("#SN", ""));
             } else if ctrl && shift && i.key_pressed(egui::Key::Num5) {
-                insert_tag = Some("#SO");
+                insert_tag = Some(("#SO", ""));
             } else if ctrl && !shift && i.key_pressed(egui::Key::Num1) {
-                insert_tag = Some("#SA");
+                insert_tag = Some(("#SA", ""));
             } else if ctrl && !shift && i.key_pressed(egui::Key::Num2) {
-                insert_tag = Some("#SB");
+                insert_tag = Some(("#SB", ""));
             } else if ctrl && !shift && i.key_pressed(egui::Key::Num3) {
-                insert_tag = Some("#SC");
+                insert_tag = Some(("#SC", ""));
             } else if ctrl && !shift && i.key_pressed(egui::Key::Num4) {
-                insert_tag = Some("#SD");
+                insert_tag = Some(("#SD", ""));
             } else if ctrl && !shift && i.key_pressed(egui::Key::Num5) {
-                insert_tag = Some("#SE");
+                insert_tag = Some(("#SE", ""));
             } else if ctrl && !shift && i.key_pressed(egui::Key::Num6) {
-                insert_tag = Some("#SF");
+                insert_tag = Some(("#SF", ""));
             } else if ctrl && !shift && i.key_pressed(egui::Key::Num7) {
-                insert_tag = Some("#SG");
+                insert_tag = Some(("#SG", ""));
             } else if ctrl && !shift && i.key_pressed(egui::Key::Num8) {
-                insert_tag = Some("#SH");
+                insert_tag = Some(("#SH", ""));
             } else if ctrl && !shift && i.key_pressed(egui::Key::Num9) {
-                insert_tag = Some("#SI");
+                insert_tag = Some(("#SI", ""));
             } else if ctrl && !shift && i.key_pressed(egui::Key::Num0) {
-                insert_tag = Some("#SJ");
-            } else if (shift && i.key_pressed(egui::Key::ArrowLeft))
-                || (!wants_text && i.key_pressed(egui::Key::Insert))
-                || (ctrl && i.key_pressed(egui::Key::ArrowLeft))
+                insert_tag = Some(("#SJ", ""));
+            } else if !wants_text
+                && ((shift && i.key_pressed(egui::Key::ArrowLeft))
+                    || i.key_pressed(egui::Key::Insert)
+                    || (ctrl && i.key_pressed(egui::Key::ArrowLeft)))
             {
                 raw_cmd = Some("<");
-            } else if (shift && i.key_pressed(egui::Key::ArrowRight))
-                || (!wants_text && i.key_pressed(egui::Key::Delete))
-                || (ctrl && i.key_pressed(egui::Key::ArrowRight))
+            } else if !wants_text
+                && ((shift && i.key_pressed(egui::Key::ArrowRight))
+                    || i.key_pressed(egui::Key::Delete)
+                    || (ctrl && i.key_pressed(egui::Key::ArrowRight)))
             {
                 raw_cmd = Some(">");
             }
@@ -14866,13 +14896,30 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
         }
 
         if clear_input {
-            self.chat_input.clear();
+            if self.link_builder_open {
+                self.link_builder_open = false;
+                self.link_insert_range = None;
+                self.link_builder_error = None;
+                self.focus_link_url_input = false;
+                self.focus_chat_input = true;
+            } else {
+                self.chat_input.clear();
+            }
         }
         if toggle_help {
             self.help_open = !self.help_open;
         }
-        if let Some(tag) = insert_tag {
-            self.chat_input.push_str(tag);
+        if let Some((open, close)) = insert_tag {
+            if close.is_empty() {
+                self.chat_input.push_str(open);
+            } else {
+                let input_id = chat_input_id(self.active_chat_tab.as_deref());
+                let range = read_chat_input_byte_range(ctx, input_id, &self.chat_input);
+                let cursor_pos = apply_chat_tag_wrap(&mut self.chat_input, range, open, close);
+                self.focus_chat_input = true;
+                self.chat_input_pending_cursor = Some(cursor_pos);
+                self.spell_dirty_at = Some(Instant::now());
+            }
         }
         match recall_mode {
             1 if !self.last_sent_msg.is_empty() => self.chat_input = self.last_sent_msg.clone(),
@@ -14911,17 +14958,34 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
             self.ensure_stock_patches_for_current_map();
         }
         if open_last_link {
-            let last_url = self.chat_log.iter().rev().find_map(|line| {
+            let find_link_in_line = |line: &ChatLine| {
                 line.spans.iter().rev().find_map(|s| match s {
-                    furcadia_client::ChatSpan::Text { style, .. } => style.link.clone(),
+                    furcadia_client::ChatSpan::Text { style, .. } => {
+                        let url = style.link.as_deref()?;
+                        let lower = url.to_ascii_lowercase();
+                        if lower.starts_with("name://") || lower.starts_with("command://") {
+                            None
+                        } else {
+                            Some(url.to_owned())
+                        }
+                    }
                     _ => None,
                 })
-            });
+            };
+            let last_url = if let Some(peer) = self.active_chat_tab.as_deref() {
+                self.whispers
+                    .iter()
+                    .find(|w| w.peer.eq_ignore_ascii_case(peer))
+                    .and_then(|w| w.lines.iter().rev().find_map(|e| find_link_in_line(&e.line)))
+            } else {
+                None
+            }
+            .or_else(|| self.chat_log.iter().rev().find_map(find_link_in_line));
             if let Some(url) = last_url {
-                if url.starts_with("furc://") {
+                if url.to_ascii_lowercase().starts_with("furc://") {
                     self.send_raw_cmd(&format!("fdl {url}"));
-                } else {
-                    ctx.open_url(egui::OpenUrl::new_tab(url));
+                } else if let Some(safe_url) = normalize_link_url(&url) {
+                    ctx.open_url(egui::OpenUrl::new_tab(safe_url));
                 }
             }
         }
@@ -15551,6 +15615,7 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
 
                 ui.separator();
                 // Chat Formatting Toolbar (AFK, B, I, U, Smileys, Font)
+                let toolbar_chat_input_id = chat_input_id(self.active_chat_tab.as_deref());
                 ui.horizontal(|ui| {
                     if ui
                         .selectable_label(self.afk_active, "AFK")
@@ -15561,14 +15626,50 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                         self.send_raw_cmd("afk");
                     }
                     ui.separator();
-                    if ui.small_button(RichText::new("B").strong()).on_hover_text("Bold <b>...</b>").clicked() {
-                        self.chat_input.push_str("<b></b>");
+                    if ui
+                        .small_button(RichText::new("B").strong())
+                        .on_hover_text("Bold <b>...</b> (wrap selection)")
+                        .clicked()
+                    {
+                        let range = read_chat_input_byte_range(
+                            ui.ctx(),
+                            toolbar_chat_input_id,
+                            &self.chat_input,
+                        );
+                        let pos = apply_chat_tag_wrap(&mut self.chat_input, range, "<b>", "</b>");
+                        self.focus_chat_input = true;
+                        self.chat_input_pending_cursor = Some(pos);
+                        self.spell_dirty_at = Some(Instant::now());
                     }
-                    if ui.small_button(RichText::new("I").italics()).on_hover_text("Italic <i>...</i>").clicked() {
-                        self.chat_input.push_str("<i></i>");
+                    if ui
+                        .small_button(RichText::new("I").italics())
+                        .on_hover_text("Italic <i>...</i> (wrap selection)")
+                        .clicked()
+                    {
+                        let range = read_chat_input_byte_range(
+                            ui.ctx(),
+                            toolbar_chat_input_id,
+                            &self.chat_input,
+                        );
+                        let pos = apply_chat_tag_wrap(&mut self.chat_input, range, "<i>", "</i>");
+                        self.focus_chat_input = true;
+                        self.chat_input_pending_cursor = Some(pos);
+                        self.spell_dirty_at = Some(Instant::now());
                     }
-                    if ui.small_button(RichText::new("U").underline()).on_hover_text("Underline <u>...</u>").clicked() {
-                        self.chat_input.push_str("<u></u>");
+                    if ui
+                        .small_button(RichText::new("U").underline())
+                        .on_hover_text("Underline <u>...</u> (wrap selection)")
+                        .clicked()
+                    {
+                        let range = read_chat_input_byte_range(
+                            ui.ctx(),
+                            toolbar_chat_input_id,
+                            &self.chat_input,
+                        );
+                        let pos = apply_chat_tag_wrap(&mut self.chat_input, range, "<u>", "</u>");
+                        self.focus_chat_input = true;
+                        self.chat_input_pending_cursor = Some(pos);
+                        self.spell_dirty_at = Some(Instant::now());
                     }
                     if ui
                         .selectable_label(self.smiley_picker_open, ":)")
@@ -15579,10 +15680,34 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                     }
                     if ui
                         .selectable_label(self.link_builder_open, "Link")
-                        .on_hover_text("Create a clickable link for chat")
+                        .on_hover_text("Create a clickable link (select text first to wrap it)")
                         .clicked()
                     {
-                        self.link_builder_open = !self.link_builder_open;
+                        if self.link_builder_open {
+                            self.link_builder_open = false;
+                            self.link_insert_range = None;
+                            self.link_builder_error = None;
+                            self.focus_link_url_input = false;
+                            self.focus_chat_input = true;
+                        } else {
+                            self.link_builder_open = true;
+                            self.link_url_input.clear();
+                            self.link_label_input.clear();
+                            self.link_builder_error = None;
+                            self.focus_link_url_input = true;
+                            let captured = read_chat_input_byte_range(
+                                ui.ctx(),
+                                toolbar_chat_input_id,
+                                &self.chat_input,
+                            )
+                            .map(|(a, b)| (a, b, self.chat_input[a..b].to_owned()));
+                            if let Some((a, b, ref selected)) = captured {
+                                if a < b {
+                                    self.link_label_input = selected.clone();
+                                }
+                            }
+                            self.link_insert_range = captured;
+                        }
                     }
                     let dice = if self.dice_roll.trim().is_empty() {
                         "1d6"
@@ -15622,38 +15747,72 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                     });
                 });
                 if self.link_builder_open {
-                    ui.horizontal(|ui| {
+                    let link_url_id = egui::Id::new("chat_link_url_input");
+                    if std::mem::take(&mut self.focus_link_url_input) {
+                        ui.memory_mut(|m| m.request_focus(link_url_id));
+                    }
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new("URL:").size(12.0));
-                        ui.add(
+                        let url_resp = ui.add(
                             egui::TextEdit::singleline(&mut self.link_url_input)
+                                .id(link_url_id)
                                 .hint_text("https://... or furc://...")
                                 .desired_width(180.0),
                         );
                         ui.label(RichText::new("Text:").size(12.0));
-                        ui.add(
+                        let label_resp = ui.add(
                             egui::TextEdit::singleline(&mut self.link_label_input)
                                 .hint_text("optional label")
                                 .desired_width(120.0),
                         );
-                        if ui.small_button("Insert").clicked() {
-                            let url = self.link_url_input.trim();
-                            if !url.is_empty() {
-                                let label = self.link_label_input.trim();
-                                let formatted = if label.is_empty() {
-                                    url.to_owned()
-                                } else {
-                                    format!("<a href='{url}'>{label}</a>")
-                                };
-                                if !self.chat_input.is_empty() && !self.chat_input.ends_with(' ') {
-                                    self.chat_input.push(' ');
+                        let insert_clicked = ui.small_button("Insert").clicked();
+                        let cancel_clicked = ui.small_button("Cancel").clicked();
+                        let enter_pressed = (url_resp.lost_focus() || label_resp.lost_focus())
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if cancel_clicked {
+                            self.link_builder_open = false;
+                            self.link_insert_range = None;
+                            self.link_builder_error = None;
+                            self.focus_chat_input = true;
+                        } else if insert_clicked || enter_pressed {
+                            match format_chat_link(&self.link_url_input, &self.link_label_input) {
+                                Some(formatted) => {
+                                    let captured = self
+                                        .link_insert_range
+                                        .as_ref()
+                                        .map(|(a, b, s)| (*a, *b, s.as_str()));
+                                    let new_pos = apply_chat_link_insert(
+                                        &mut self.chat_input,
+                                        captured,
+                                        &formatted,
+                                    );
+                                    self.save_active_chat_draft();
+                                    self.spell_dirty_at = Some(Instant::now());
+                                    self.link_url_input.clear();
+                                    self.link_label_input.clear();
+                                    self.link_insert_range = None;
+                                    self.link_builder_error = None;
+                                    self.link_builder_open = false;
+                                    self.focus_chat_input = true;
+                                    self.chat_input_pending_cursor = Some(new_pos);
                                 }
-                                self.chat_input.push_str(&formatted);
-                                self.link_url_input.clear();
-                                self.link_label_input.clear();
-                                self.link_builder_open = false;
+                                None => {
+                                    self.link_builder_error = Some(
+                                        "Enter a valid http://, https://, furc://, ftp://, mailto:, or domain URL."
+                                            .to_owned(),
+                                    );
+                                    self.focus_link_url_input = true;
+                                }
                             }
                         }
                     });
+                    if let Some(err) = &self.link_builder_error {
+                        ui.label(
+                            RichText::new(err)
+                                .size(11.0)
+                                .color(self.colors.warning_text),
+                        );
+                    }
                 }
                 if self.smiley_picker_open {
                     ui.horizontal_wrapped(|ui| {
@@ -15919,10 +16078,16 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                             .fill(self.ui_panel())
                             .stroke(Stroke::new(1.0_f32, accent));
                         let send_clicked = ui.add(send_btn).clicked();
-                    let chat_input_id = ui.make_persistent_id((
-                        "main_chat_input",
-                        active_peer.as_deref().unwrap_or("main"),
-                    ));
+                    let chat_input_id = chat_input_id(active_peer.as_deref());
+                    if let Some(pos) = self.chat_input_pending_cursor.take() {
+                        let clamped = pos.min(self.chat_input.chars().count());
+                        let mut st = egui::TextEdit::load_state(ui.ctx(), chat_input_id)
+                            .unwrap_or_default();
+                        let c = egui::text::CCursor::new(clamped);
+                        st.cursor
+                            .set_char_range(Some(egui::text::CCursorRange::one(c)));
+                        st.store(ui.ctx(), chat_input_id);
+                    }
                     if std::mem::take(&mut self.focus_chat_input) {
                         ui.memory_mut(|m| m.request_focus(chat_input_id));
                     }
@@ -19138,19 +19303,227 @@ fn normalize_emote_trigger(text: &str) -> String {
     format!("{}:{body}", &text[..leading_space_len])
 }
 
+fn chat_input_id(active_peer: Option<&str>) -> egui::Id {
+    egui::Id::new(("main_chat_input", active_peer.unwrap_or("main")))
+}
+
+fn char_idx_to_byte_idx(text: &str, char_idx: usize) -> usize {
+    text.char_indices()
+        .nth(char_idx)
+        .map(|(i, _)| i)
+        .unwrap_or(text.len())
+}
+
+fn read_chat_input_byte_range(
+    ctx: &egui::Context,
+    id: egui::Id,
+    text: &str,
+) -> Option<(usize, usize)> {
+    let state = egui::TextEdit::load_state(ctx, id)?;
+    let r = state.cursor.char_range()?;
+    let a = r.primary.index.min(r.secondary.index);
+    let b = r.primary.index.max(r.secondary.index);
+    Some((char_idx_to_byte_idx(text, a), char_idx_to_byte_idx(text, b)))
+}
+
+fn normalize_link_url(raw: &str) -> Option<String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n')
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    let allowed_scheme_len = ["https://", "http://", "furc://", "ftp://", "mailto:"]
+        .iter()
+        .find(|s| lower.starts_with(**s))
+        .map(|s| s.len());
+    let with_scheme = if let Some(prefix_len) = allowed_scheme_len {
+        if cleaned[prefix_len..].trim().is_empty() {
+            return None;
+        }
+        cleaned
+    } else {
+        let authority_end = cleaned.find(['/', '?', '#']).unwrap_or(cleaned.len());
+        if let Some(colon) = cleaned[..authority_end].find(':') {
+            let before = &cleaned[..colon];
+            let after = &cleaned[colon + 1..authority_end];
+            let looks_like_scheme = !before.is_empty()
+                && before.as_bytes()[0].is_ascii_alphabetic()
+                && before
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+            let is_port = !after.is_empty() && after.bytes().all(|b| b.is_ascii_digit());
+            if looks_like_scheme && !is_port {
+                return None;
+            }
+        }
+        format!("https://{cleaned}")
+    };
+    let mut encoded = String::with_capacity(with_scheme.len());
+    for ch in with_scheme.chars() {
+        match ch {
+            ' ' => encoded.push_str("%20"),
+            '"' => encoded.push_str("%22"),
+            '\'' => encoded.push_str("%27"),
+            '<' => encoded.push_str("%3C"),
+            '>' => encoded.push_str("%3E"),
+            c if !c.is_ascii() => {
+                let mut buf = [0u8; 4];
+                for byte in c.encode_utf8(&mut buf).as_bytes() {
+                    use std::fmt::Write;
+                    let _ = write!(&mut encoded, "%{byte:02X}");
+                }
+            }
+            _ => encoded.push(ch),
+        }
+    }
+    Some(encoded)
+}
+
+fn format_chat_link(raw_url: &str, raw_label: &str) -> Option<String> {
+    let url = normalize_link_url(raw_url)?;
+    let label = raw_label.trim();
+    if label.is_empty() {
+        Some(url)
+    } else {
+        Some(format!("<a href='{url}'>{label}</a>"))
+    }
+}
+
+fn apply_chat_link_insert(
+    input: &mut String,
+    captured: Option<(usize, usize, &str)>,
+    formatted: &str,
+) -> usize {
+    if let Some((start, end, orig)) = captured {
+        if start <= end
+            && end <= input.len()
+            && input.is_char_boundary(start)
+            && input.is_char_boundary(end)
+            && &input[start..end] == orig
+        {
+            if start < end {
+                input.replace_range(start..end, formatted);
+                return input[..start].chars().count() + formatted.chars().count();
+            }
+            let needs_space = start == input.len()
+                && !input.is_empty()
+                && !input.ends_with(char::is_whitespace);
+            let insertion = if needs_space {
+                format!(" {formatted}")
+            } else {
+                formatted.to_owned()
+            };
+            input.replace_range(start..start, &insertion);
+            return input[..start].chars().count() + insertion.chars().count();
+        }
+    }
+    if !input.is_empty() && !input.ends_with(char::is_whitespace) {
+        input.push(' ');
+    }
+    input.push_str(formatted);
+    input.chars().count()
+}
+
+fn apply_chat_tag_wrap(
+    input: &mut String,
+    range: Option<(usize, usize)>,
+    open: &str,
+    close: &str,
+) -> usize {
+    if let Some((a, b)) = range {
+        if a <= b
+            && b <= input.len()
+            && input.is_char_boundary(a)
+            && input.is_char_boundary(b)
+        {
+            if a < b {
+                let selected = input[a..b].to_owned();
+                let wrapped = format!("{open}{selected}{close}");
+                input.replace_range(a..b, &wrapped);
+                return input[..a].chars().count() + wrapped.chars().count();
+            }
+            let empty_tags = format!("{open}{close}");
+            input.replace_range(a..a, &empty_tags);
+            return input[..a].chars().count() + open.chars().count();
+        }
+    }
+    let start_chars = input.chars().count();
+    input.push_str(open);
+    input.push_str(close);
+    start_chars + open.chars().count()
+}
+
+fn slice_chat_spans(spans: &[ChatSpan], range: std::ops::Range<usize>) -> Vec<ChatSpan> {
+    if range.start >= range.end {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut cursor = 0usize;
+    for span in spans {
+        match span {
+            ChatSpan::Text { text, style } => {
+                let span_start = cursor;
+                let span_end = cursor + text.len();
+                cursor = span_end;
+                let ov_start = span_start.max(range.start);
+                let ov_end = span_end.min(range.end);
+                if ov_start < ov_end {
+                    let mut rel_start = ov_start - span_start;
+                    let mut rel_end = ov_end - span_start;
+                    while rel_start < rel_end && !text.is_char_boundary(rel_start) {
+                        rel_start += 1;
+                    }
+                    while rel_end > rel_start && !text.is_char_boundary(rel_end) {
+                        rel_end -= 1;
+                    }
+                    if rel_start < rel_end {
+                        out.push(ChatSpan::Text {
+                            text: text[rel_start..rel_end].to_owned(),
+                            style: style.clone(),
+                        });
+                    }
+                }
+            }
+            ChatSpan::Image { src, alt } => {
+                let plain_len = match alt {
+                    Some(a) if !a.is_empty() => a.len() + 2,
+                    _ => 0,
+                };
+                let span_start = cursor;
+                let span_end = cursor + plain_len;
+                cursor = span_end;
+                if plain_len > 0 && span_start >= range.start && span_end <= range.end {
+                    out.push(ChatSpan::Image {
+                        src: src.clone(),
+                        alt: alt.clone(),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
 fn format_whisper_tab_line(
     self_name: &str,
     peer: &str,
     plain: &str,
     fallback: &ChatLine,
 ) -> ChatLine {
-    let Some(parsed) = parse_whisper_line(plain) else {
+    let Some((parsed, body_range)) = parse_whisper_line_with_range(plain) else {
         return fallback.clone();
     };
     let speaker = if parsed.outgoing { self_name } else { peer };
-    let body = parsed.body;
-
+    let body = &plain[body_range.clone()];
     let trimmed = body.trim();
+    let trim_lead = body.len() - body.trim_start().len();
+    let trimmed_start = body_range.start + trim_lead;
+    let trimmed_end = trimmed_start + trimmed.len();
+
     let speaker_disp = speaker.replace('|', " ");
     let speaker_space = speaker_disp.to_ascii_lowercase();
     let speaker_pipe = speaker.replace(' ', "|").to_ascii_lowercase();
@@ -19159,6 +19532,87 @@ fn format_whisper_tab_line(
         || lower.starts_with(&format!("{speaker_pipe} "))
         || lower.starts_with(&format!("{speaker_space}'"))
         || lower.starts_with(&format!("{speaker_pipe}'"));
+
+    if fallback.to_plain_text() == plain {
+        let short_name = wire_player_name(speaker);
+        let mut speaker_style = furcadia_client::ChatStyle {
+            color: Some("name".to_owned()),
+            link: Some(format!("name://{short_name}")),
+            ..Default::default()
+        };
+        let mut spans = Vec::new();
+        let (is_emote, slice_start, sep) = if is_whisper_emote(trimmed) {
+            let after_trigger = &trimmed[1..];
+            let emote_body = after_trigger.trim_start();
+            let offset = trimmed.len() - emote_body.len();
+            let sep = if emote_body.starts_with('\x27') {
+                ""
+            } else {
+                " "
+            };
+            (true, trimmed_start + offset, sep)
+        } else if is_name_prefixed_emote {
+            let prefix_len = if lower.starts_with(&speaker_pipe) {
+                speaker_pipe.len()
+            } else {
+                speaker_space.len()
+            };
+            let safe_len = if trimmed.is_char_boundary(prefix_len) {
+                prefix_len
+            } else {
+                0
+            };
+            (true, trimmed_start + safe_len, "")
+        } else {
+            (false, trimmed_start, ": ")
+        };
+
+        if is_emote {
+            speaker_style.color = Some("emote".to_owned());
+            speaker_style.italic = true;
+        }
+        spans.push(ChatSpan::Text {
+            text: speaker_disp,
+            style: speaker_style,
+        });
+        if !sep.is_empty() {
+            let sep_style = if is_emote {
+                furcadia_client::ChatStyle {
+                    color: Some("emote".to_owned()),
+                    italic: true,
+                    ..Default::default()
+                }
+            } else {
+                furcadia_client::ChatStyle::default()
+            };
+            spans.push(ChatSpan::Text {
+                text: sep.to_owned(),
+                style: sep_style,
+            });
+        }
+        for mut span in slice_chat_spans(&fallback.spans, slice_start..trimmed_end) {
+            if let ChatSpan::Text { ref mut style, .. } = span {
+                let is_whisper_color = style
+                    .color
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case("whisper"));
+                if is_emote {
+                    style.italic = true;
+                    if style.color.is_none() || is_whisper_color {
+                        style.color = Some("emote".to_owned());
+                    }
+                } else if is_whisper_color {
+                    style.color = None;
+                }
+            }
+            spans.push(span);
+        }
+        return ChatLine {
+            channel: fallback.channel.clone(),
+            spans,
+        };
+    }
+
     let escape_html = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;");
     let short_name_attr = wire_player_name(speaker)
         .replace('&', "&amp;")
@@ -19754,7 +20208,10 @@ fn render_chat_line(
                             }
                         } else if lower.starts_with("furc://") {
                             let resp = ui
-                                .add(egui::Label::new(rt).sense(egui::Sense::click()))
+                                .add(
+                                    egui::Label::new(rt.color(colors.emit_text))
+                                        .sense(egui::Sense::click()),
+                                )
                                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                                 .on_hover_text(format!("{text}\n{url}"));
                             if resp.clicked() {
@@ -19769,9 +20226,11 @@ fn render_chat_line(
                             if resp.clicked() {
                                 *action_out = Some(ChatClickAction::SendCommand(cmd));
                             }
+                        } else if let Some(safe_url) = normalize_link_url(url) {
+                            ui.hyperlink_to(rt.color(colors.emit_text), &safe_url)
+                                .on_hover_text(format!("{text}\n{safe_url}"));
                         } else {
-                            ui.hyperlink_to(rt, url)
-                                .on_hover_text(format!("{text}\n{url}"));
+                            ui.label(rt);
                         }
                     } else if fallback_peer
                         .as_deref()
@@ -19926,7 +20385,10 @@ fn render_linked_inline_codes(
                     }
                 } else if lower_url.starts_with("furc://") {
                     let response = ui
-                        .add(egui::Label::new(rich).sense(egui::Sense::click()))
+                        .add(
+                            egui::Label::new(rich.color(colors.emit_text))
+                                .sense(egui::Sense::click()),
+                        )
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .on_hover_text(format!("{segment}\n{url}"));
                     if response.clicked() {
@@ -19941,9 +20403,11 @@ fn render_linked_inline_codes(
                     if response.clicked() {
                         *action_out = Some(ChatClickAction::SendCommand(command));
                     }
+                } else if let Some(safe_url) = normalize_link_url(url) {
+                    ui.hyperlink_to(rich.color(colors.emit_text), &safe_url)
+                        .on_hover_text(format!("{segment}\n{safe_url}"));
                 } else {
-                    ui.hyperlink_to(rich, url)
-                        .on_hover_text(format!("{segment}\n{url}"));
+                    ui.label(rich);
                 }
             }
             InlineChatPart::Smiley { idx, code } => {
@@ -21066,16 +21530,24 @@ fn network_worker(rx: Receiver<UiToNet>, tx: Sender<NetToUi>, ctx: egui::Context
                 }
                 UiToNet::Send(c) => {
                     if let Some(cl) = client.as_mut() {
-                        if let Err(err) = cl.send_command(&c) {
-                            client = None;
-                            let reason = format!("Connection lost while sending command: {err}");
-                            let _ = tx.send(NetToUi::Connected {
-                                seq: active_seq,
-                                connected: false,
-                                reason: Some(reason.clone()),
-                            });
-                            let _ = tx.send(NetToUi::Status(reason));
-                            ctx.request_repaint();
+                        match cl.send_command(&c) {
+                            Ok(()) => {}
+                            Err(furcadia_client::ClientError::Protocol(err)) => {
+                                let msg = format!("Could not send message: {err}");
+                                let _ = tx.send(NetToUi::Status(msg));
+                                ctx.request_repaint();
+                            }
+                            Err(err) => {
+                                client = None;
+                                let reason = format!("Connection lost while sending command: {err}");
+                                let _ = tx.send(NetToUi::Connected {
+                                    seq: active_seq,
+                                    connected: false,
+                                    reason: Some(reason.clone()),
+                                });
+                                let _ = tx.send(NetToUi::Status(reason));
+                                ctx.request_repaint();
+                            }
                         }
                     }
                 }
@@ -24806,5 +25278,148 @@ mod tests {
             character_tab_label("DemoOne", "one@example.com", false),
             "DemoOne"
         );
+    }
+
+    #[test]
+    fn normalize_link_url_accepts_safe_schemes_and_normalizes_domains() {
+        assert_eq!(
+            normalize_link_url("https://example.com/path").as_deref(),
+            Some("https://example.com/path")
+        );
+        assert_eq!(
+            normalize_link_url("http://example.com/a b").as_deref(),
+            Some("http://example.com/a%20b")
+        );
+        assert_eq!(
+            normalize_link_url("furc://vinca/").as_deref(),
+            Some("furc://vinca/")
+        );
+        assert_eq!(
+            normalize_link_url("mailto:user@example.com").as_deref(),
+            Some("mailto:user@example.com")
+        );
+        assert_eq!(
+            normalize_link_url("example.com").as_deref(),
+            Some("https://example.com")
+        );
+        assert_eq!(
+            normalize_link_url("www.furcadia.com/help").as_deref(),
+            Some("https://www.furcadia.com/help")
+        );
+        assert_eq!(
+            normalize_link_url("localhost:8080/test").as_deref(),
+            Some("https://localhost:8080/test")
+        );
+        assert_eq!(
+            normalize_link_url("example.com/a\"b'c<d>e f").as_deref(),
+            Some("https://example.com/a%22b%27c%3Cd%3Ee%20f")
+        );
+        assert_eq!(
+            normalize_link_url("https://example.com/café").as_deref(),
+            Some("https://example.com/caf%C3%A9")
+        );
+        assert_eq!(normalize_link_url(""), None);
+        assert_eq!(normalize_link_url("   "), None);
+        assert_eq!(normalize_link_url("https://"), None);
+        assert_eq!(normalize_link_url("javascript:alert(1)"), None);
+        assert_eq!(normalize_link_url("data:text/html,hi"), None);
+        assert_eq!(normalize_link_url("file:///etc/passwd"), None);
+    }
+
+    #[test]
+    fn format_chat_link_uses_single_quotes_or_plain_url() {
+        assert_eq!(
+            format_chat_link("example.com", "My Site").as_deref(),
+            Some("<a href='https://example.com'>My Site</a>")
+        );
+        assert_eq!(
+            format_chat_link("furc://vinca/", "Vinca").as_deref(),
+            Some("<a href='furc://vinca/'>Vinca</a>")
+        );
+        assert_eq!(
+            format_chat_link("www.furcadia.com", "  ").as_deref(),
+            Some("https://www.furcadia.com")
+        );
+        assert_eq!(format_chat_link("javascript:alert(1)", "bad"), None);
+    }
+
+    #[test]
+    fn apply_chat_link_insert_replaces_selection_and_handles_stale_ranges() {
+        let mut msg = "Check out café link today!".to_owned();
+        let target = "café link";
+        let start = msg.find(target).unwrap();
+        let end = start + target.len();
+        let formatted = "<a href='https://example.com'>café link</a>";
+        let pos = apply_chat_link_insert(&mut msg, Some((start, end, target)), formatted);
+        assert_eq!(
+            msg,
+            "Check out <a href='https://example.com'>café link</a> today!"
+        );
+        assert_eq!(pos, "Check out ".chars().count() + formatted.chars().count());
+
+        // Caret insertion inside existing text inserts without extra leading space.
+        let mut mid = "see  here".to_owned();
+        let mid_pos = apply_chat_link_insert(&mut mid, Some((4, 4, "")), "https://a.test");
+        assert_eq!(mid, "see https://a.test here");
+        assert_eq!(mid_pos, "see https://a.test".chars().count());
+
+        // Stale selection falls back to appending with a space separator.
+        let mut stale = "hello world".to_owned();
+        let end_pos = apply_chat_link_insert(&mut stale, Some((0, 5, "other")), "https://b.test");
+        assert_eq!(stale, "hello world https://b.test");
+        assert_eq!(end_pos, stale.chars().count());
+    }
+
+    #[test]
+    fn apply_chat_tag_wrap_wraps_selection_or_inserts_pair() {
+        let mut s = "say hello friend".to_owned();
+        let start = s.find("hello").unwrap();
+        let end = start + "hello".len();
+        let pos = apply_chat_tag_wrap(&mut s, Some((start, end)), "<b>", "</b>");
+        assert_eq!(s, "say <b>hello</b> friend");
+        assert_eq!(pos, "say <b>hello</b>".chars().count());
+
+        let mut empty = "hi ".to_owned();
+        let pos2 = apply_chat_tag_wrap(&mut empty, Some((3, 3)), "<i>", "</i>");
+        assert_eq!(empty, "hi <i></i>");
+        assert_eq!(pos2, "hi <i>".chars().count());
+
+        let mut none = "hi".to_owned();
+        let pos3 = apply_chat_tag_wrap(&mut none, None, "<u>", "</u>");
+        assert_eq!(none, "hi<u></u>");
+        assert_eq!(pos3, "hi<u>".chars().count());
+    }
+
+    #[test]
+    fn format_whisper_tab_line_preserves_links_formatting_and_emotes() {
+        let raw_out = "<font color='whisper'>[ You whisper \"check <a href='https://example.com'>this <b>site</b></a>!\" to <name shortname='moridin'>Moridin</name> . ]</font>";
+        let line_out = parse_chat_line(raw_out);
+        let plain_out = line_out.to_plain_text();
+        let formatted_out = format_whisper_tab_line("Aureus", "Moridin", &plain_out, &line_out);
+        assert_eq!(formatted_out.to_plain_text(), "Aureus: check this site!");
+        assert!(formatted_out.spans.iter().any(|s| matches!(
+            s,
+            ChatSpan::Text { text, style }
+                if text == "this " && style.link.as_deref() == Some("https://example.com") && style.color.is_none()
+        )));
+        assert!(formatted_out.spans.iter().any(|s| matches!(
+            s,
+            ChatSpan::Text { text, style }
+                if text == "site" && style.link.as_deref() == Some("https://example.com") && style.bold
+        )));
+
+        let raw_in = "<font color='whisper'>[ <name shortname='moridin'>Moridin</name> whispers, \":shares <a href=\"furc://vinca/\">Vinca</a>\" to you. ]</font>";
+        let line_in = parse_chat_line(raw_in);
+        let plain_in = line_in.to_plain_text();
+        let formatted_in = format_whisper_tab_line("Aureus", "Moridin", &plain_in, &line_in);
+        assert_eq!(formatted_in.to_plain_text(), "Moridin shares Vinca");
+        assert!(formatted_in.spans.iter().any(|s| matches!(
+            s,
+            ChatSpan::Text { text, style }
+                if text == "Vinca"
+                    && style.link.as_deref() == Some("furc://vinca/")
+                    && style.italic
+                    && style.color.as_deref() == Some("emote")
+        )));
     }
 }
