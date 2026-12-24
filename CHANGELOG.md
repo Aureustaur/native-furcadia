@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.7] - 2026-12-23
+
+### Added
+
+- Added a **Time format** setting (`12-hour (7:53 PM)` / `24-hour (19:53)`, defaulting to 12-hour) under **Settings → Whispers & Chat Behavior**, persisted in `config.ini` (`whisper_timestamps_24h`) and synced across devices. Toggling the format updates existing live whisper timestamps immediately.
+
+### Fixed
+
+- Live whisper-tab timestamps now use local system time (`local_now_ymd_hms()`) instead of UTC (`system_time_to_ymd_hms()`), matching the OS clock and saved whisper log files.
+
 ## [3.4.6] - 2026-12-23
 
 ### Added
