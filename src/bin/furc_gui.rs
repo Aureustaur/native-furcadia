@@ -670,16 +670,18 @@ fn parse_github_release_json(json: &str) -> Option<UpdateReleaseInfo> {
     })
 }
 
-/// A live whisper-tab line plus the local time it arrived, for optional timestamps.
+/// A live whisper-tab line plus the local `(hour, minute)` it arrived, for optional timestamps.
 struct WhisperLine {
     line: ChatLine,
-    time: String,
+    time_hm: (u32, u32),
 }
 
 impl WhisperLine {
-    /// Returns the 24-hour `HH:MM` timestamp when timestamps are enabled.
-    fn timestamp(&self, enabled: bool) -> Option<&str> {
-        (enabled && !self.time.is_empty()).then_some(self.time.as_str())
+    /// Returns the formatted local arrival timestamp when timestamps are enabled.
+    fn timestamp(&self, enabled: bool, use_24_hour: bool) -> Option<String> {
+        enabled.then(|| {
+            furcadia_client::logs::format_time_hm(self.time_hm.0, self.time_hm.1, use_24_hour)
+        })
     }
 }
 
@@ -687,7 +689,7 @@ impl WhisperLine {
 fn push_bounded_whisper_line(log: &mut Vec<WhisperLine>, line: ChatLine) {
     log.push(WhisperLine {
         line,
-        time: furcadia_client::logs::local_time_hhmm(),
+        time_hm: furcadia_client::logs::local_now_hm(),
     });
     if log.len() > MAX_CHAT_LINES {
         let excess = log.len() - MAX_CHAT_LINES;
@@ -2632,8 +2634,10 @@ struct FurcadiaApp {
     pending_whisper_echoes: Vec<(String, String, Instant)>,
     saved_character: String,
     whisper_open_tab_on_incoming: bool,
-    /// Show a 24-hour `HH:MM` arrival timestamp on live whisper-tab lines.
+    /// Show a local arrival timestamp on live whisper-tab lines.
     whisper_timestamps: bool,
+    /// Format live whisper-tab timestamps as 24-hour (`HH:MM`) instead of 12-hour (`H:MM AM/PM`).
+    whisper_timestamps_24h: bool,
     whisper_emote_in_whisper: bool,
     last_dice_roll_at: Option<Instant>,
     settings_tab: usize,
@@ -3317,6 +3321,7 @@ impl FurcadiaApp {
             saved_character: cfg.character.clone(),
             whisper_open_tab_on_incoming: cfg.whisper_open_tab_on_incoming,
             whisper_timestamps: cfg.whisper_timestamps,
+            whisper_timestamps_24h: cfg.whisper_timestamps_24h,
             whisper_emote_in_whisper: cfg.whisper_emote_in_whisper,
             last_dice_roll_at: None,
             settings_tab: 0,
@@ -3504,6 +3509,7 @@ impl FurcadiaApp {
             show_debug_packets: self.show_debug_packets,
             whisper_open_tab_on_incoming: self.whisper_open_tab_on_incoming,
             whisper_timestamps: self.whisper_timestamps,
+            whisper_timestamps_24h: self.whisper_timestamps_24h,
             whisper_emote_in_whisper: self.whisper_emote_in_whisper,
             dream_bookmarks: self.dream_bookmarks.clone(),
             ignore_list: self.ignore_list.clone(),
@@ -11784,12 +11790,33 @@ impl FurcadiaApp {
             if ui
                 .checkbox(
                     &mut self.whisper_timestamps,
-                    "Show timestamps (hour:minute, 24-hour) on whisper lines",
+                    "Show local timestamps on whisper lines",
                 )
                 .changed()
             {
                 self.save_config();
             }
+            ui.indent("whisper_timestamp_format", |ui| {
+                ui.add_enabled_ui(self.whisper_timestamps, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Time format:");
+                        if ui
+                            .radio(!self.whisper_timestamps_24h, "12-hour (7:53 PM)")
+                            .clicked()
+                        {
+                            self.whisper_timestamps_24h = false;
+                            self.save_config();
+                        }
+                        if ui
+                            .radio(self.whisper_timestamps_24h, "24-hour (19:53)")
+                            .clicked()
+                        {
+                            self.whisper_timestamps_24h = true;
+                            self.save_config();
+                        }
+                    });
+                });
+            });
             ui.horizontal(|ui| {
                 ui.label("Dice roll expression:");
                 if ui
@@ -13561,10 +13588,14 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                                         &win_colors,
                                     );
                                     for entry in &w.lines {
+                                        let ts = entry.timestamp(
+                                            self.whisper_timestamps,
+                                            self.whisper_timestamps_24h,
+                                        );
                                         render_chat_line(
                                             ui,
                                             &entry.line,
-                                            entry.timestamp(self.whisper_timestamps),
+                                            ts.as_deref(),
                                             &mut chat_action,
                                             &self.smiley_textures,
                                             &self.desctag_textures,
@@ -15965,10 +15996,14 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                                         &self.colors,
                                     );
                                     for entry in &w.lines {
+                                        let ts = entry.timestamp(
+                                            self.whisper_timestamps,
+                                            self.whisper_timestamps_24h,
+                                        );
                                         render_chat_line(
                                             ui,
                                             &entry.line,
-                                            entry.timestamp(self.whisper_timestamps),
+                                            ts.as_deref(),
                                             &mut chat_action,
                                             &self.smiley_textures,
                                             &self.desctag_textures,

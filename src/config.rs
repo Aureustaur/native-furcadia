@@ -187,8 +187,10 @@ pub struct ClientConfig {
     pub show_debug_packets: bool,
     pub whisper_open_tab_on_incoming: bool,
     pub whisper_emote_in_whisper: bool,
-    /// Show a 24-hour `HH:MM` arrival timestamp on live whisper-tab lines.
+    /// Show a local arrival timestamp on live whisper-tab lines.
     pub whisper_timestamps: bool,
+    /// Format live whisper-tab timestamps as 24-hour (`HH:MM`) instead of 12-hour (`H:MM AM/PM`).
+    pub whisper_timestamps_24h: bool,
     pub dream_bookmarks: Vec<String>,
     /// Locally ignored furre names. Furcadia keeps the ignore list in the client, so it is
     /// stored with the user's settings instead of on the server.
@@ -293,6 +295,7 @@ impl Default for ClientConfig {
             whisper_open_tab_on_incoming: true,
             whisper_emote_in_whisper: true,
             whisper_timestamps: true,
+            whisper_timestamps_24h: false,
             dream_bookmarks: Vec::new(),
             ignore_list: Vec::new(),
             limit_view_range: true,
@@ -589,6 +592,7 @@ impl ClientConfig {
         self.whisper_open_tab_on_incoming = shared.whisper_open_tab_on_incoming;
         self.whisper_emote_in_whisper = shared.whisper_emote_in_whisper;
         self.whisper_timestamps = shared.whisper_timestamps;
+        self.whisper_timestamps_24h = shared.whisper_timestamps_24h;
         self.dream_bookmarks = shared.dream_bookmarks.clone();
         self.ignore_list = shared.ignore_list.clone();
         self.limit_view_range = shared.limit_view_range;
@@ -877,6 +881,9 @@ impl ClientConfig {
                         cfg.whisper_emote_in_whisper = v.trim() != "false"
                     }
                     "whisper_timestamps" => cfg.whisper_timestamps = v.trim() != "false",
+                    "whisper_timestamps_24h" => {
+                        cfg.whisper_timestamps_24h = v.trim() == "true"
+                    }
                     "dreams" => {
                         cfg.dream_bookmarks = v
                             .split(',')
@@ -1043,7 +1050,7 @@ impl ClientConfig {
             .collect::<Vec<_>>()
             .join(",");
         let mut serialized = format!(
-            "remember_email={}\nremember_password={}\nauto_login={}\nemail={}\ncharacter={}\npassword={}\nwatch={}\nlogging_enabled={}\nlog_whispers={}\nshared_logs_mode={}\nlog_retention_days={}\nnotify_enabled={}\nnotify_whisper={}\nnotify_pounce={}\nnotify_mention={}\nnotify_disconnect={}\nnotify_only_unfocused={}\nnotify_popup_style={}\nnotify_urgency={}\nnotify_timeout_secs={}\nflash_taskbar_on_message={}\nflash_taskbar_on_main_chat={}\nblink_tray_on_alert={}\nmention_nicknames={}\nsound_enabled={}\nmusic_enabled={}\nminimize_to_tray={}\nclose_to_tray={}\nfont_family={}\nfont_size={}\nchat_font_size={}\nchat_text_color={:06x}\ninput_text_color={:06x}\nmy_speech_color={:06x}\nbracket_text_color={:06x}\nemote_text_color={:06x}\nwhisper_text_color={:06x}\nemit_text_color={:06x}\nshout_text_color={:06x}\nroll_text_color={:06x}\nsuccess_text_color={:06x}\nwarning_text_color={:06x}\nerror_text_color={:06x}\ntab_active_bg={:06x}\ntab_active_text={:06x}\ntab_unread_bg={:06x}\ntab_unread_text={:06x}\ntab_inactive_bg={:06x}\ntab_inactive_text={:06x}\ncustom_ui_bg={}\nchat_bg_color={:06x}\npanel_bg_color={:06x}\naccent_color={:06x}\nautocorrect={}\nanim_mode={}\ntheme={}\nshow_avatar_names={}\npounce_visible={}\npounce_detached={}\npounce_show_offline={}\nshow_debug_packets={}\nwhisper_open_tab_on_incoming={}\nwhisper_emote_in_whisper={}\nwhisper_timestamps={}\ndreams={}\nignores={}\nlimit_view_range={}\nallow_dream_skins={}\nportrait_size={}\ncheck_updates_on_startup={}\nfirst_setup_done={}\ndice_roll={}\nsync_folder={}\nsync_device_id={}\nsync_updated_at={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_title_bar={}\ncharacter_portraits={}\ncharacter_species={}\n",
+            "remember_email={}\nremember_password={}\nauto_login={}\nemail={}\ncharacter={}\npassword={}\nwatch={}\nlogging_enabled={}\nlog_whispers={}\nshared_logs_mode={}\nlog_retention_days={}\nnotify_enabled={}\nnotify_whisper={}\nnotify_pounce={}\nnotify_mention={}\nnotify_disconnect={}\nnotify_only_unfocused={}\nnotify_popup_style={}\nnotify_urgency={}\nnotify_timeout_secs={}\nflash_taskbar_on_message={}\nflash_taskbar_on_main_chat={}\nblink_tray_on_alert={}\nmention_nicknames={}\nsound_enabled={}\nmusic_enabled={}\nminimize_to_tray={}\nclose_to_tray={}\nfont_family={}\nfont_size={}\nchat_font_size={}\nchat_text_color={:06x}\ninput_text_color={:06x}\nmy_speech_color={:06x}\nbracket_text_color={:06x}\nemote_text_color={:06x}\nwhisper_text_color={:06x}\nemit_text_color={:06x}\nshout_text_color={:06x}\nroll_text_color={:06x}\nsuccess_text_color={:06x}\nwarning_text_color={:06x}\nerror_text_color={:06x}\ntab_active_bg={:06x}\ntab_active_text={:06x}\ntab_unread_bg={:06x}\ntab_unread_text={:06x}\ntab_inactive_bg={:06x}\ntab_inactive_text={:06x}\ncustom_ui_bg={}\nchat_bg_color={:06x}\npanel_bg_color={:06x}\naccent_color={:06x}\nautocorrect={}\nanim_mode={}\ntheme={}\nshow_avatar_names={}\npounce_visible={}\npounce_detached={}\npounce_show_offline={}\nshow_debug_packets={}\nwhisper_open_tab_on_incoming={}\nwhisper_emote_in_whisper={}\nwhisper_timestamps={}\nwhisper_timestamps_24h={}\ndreams={}\nignores={}\nlimit_view_range={}\nallow_dream_skins={}\nportrait_size={}\ncheck_updates_on_startup={}\nfirst_setup_done={}\ndice_roll={}\nsync_folder={}\nsync_device_id={}\nsync_updated_at={}\nwindow_width={}\nwindow_height={}\nwindow_maximized={}\nwindow_title_bar={}\ncharacter_portraits={}\ncharacter_species={}\n",
             self.remember_email,
             self.remember_password,
             self.auto_login,
@@ -1108,6 +1115,7 @@ impl ClientConfig {
             self.whisper_open_tab_on_incoming,
             self.whisper_emote_in_whisper,
             self.whisper_timestamps,
+            self.whisper_timestamps_24h,
             self.dream_bookmarks.join(","),
             self.ignore_list.join(","),
             self.limit_view_range,
@@ -1569,6 +1577,7 @@ mod tests {
             whisper_open_tab_on_incoming: false,
             whisper_emote_in_whisper: true,
             whisper_timestamps: false,
+            whisper_timestamps_24h: true,
             dream_bookmarks: vec!["furc://pmfurn".into()],
             ignore_list: vec!["Harry|Hardacre".into(), "Bob".into()],
             limit_view_range: false,
@@ -1658,6 +1667,21 @@ mod tests {
         assert!(ClientConfig::default().whisper_timestamps);
         assert!(!ClientConfig::parse("whisper_timestamps=false\n").whisper_timestamps);
         assert!(ClientConfig::parse(&ClientConfig::default().serialize()).whisper_timestamps);
+    }
+
+    #[test]
+    fn whisper_timestamps_24h_defaults_off_and_syncs() {
+        assert!(!ClientConfig::default().whisper_timestamps_24h);
+        assert!(ClientConfig::parse("whisper_timestamps_24h=true\n").whisper_timestamps_24h);
+        let roundtrip = ClientConfig::parse(&ClientConfig::default().serialize());
+        assert!(!roundtrip.whisper_timestamps_24h);
+        let mut local = ClientConfig::default();
+        let shared = ClientConfig {
+            whisper_timestamps_24h: true,
+            ..ClientConfig::default()
+        };
+        local.apply_shared_settings(&shared);
+        assert!(local.whisper_timestamps_24h);
     }
 
     #[test]

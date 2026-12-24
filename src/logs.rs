@@ -231,10 +231,33 @@ pub fn local_now_ymd_hms() -> (i32, u32, u32, u32, u32, u32) {
     system_time_to_ymd_hms(SystemTime::now())
 }
 
+/// Returns the current local wall-clock `(hour, minute)` (24-hour).
+pub fn local_now_hm() -> (u32, u32) {
+    let (_, _, _, hour, minute, _) = local_now_ymd_hms();
+    (hour, minute)
+}
+
+/// Formats an `(hour, minute)` pair as either 24-hour `HH:MM` or 12-hour `H:MM AM/PM`.
+pub fn format_time_hm(hour: u32, minute: u32, use_24_hour: bool) -> String {
+    let hour = hour % 24;
+    let minute = minute.min(59);
+    if use_24_hour {
+        format!("{hour:02}:{minute:02}")
+    } else {
+        let (hour12, meridiem) = match hour {
+            0 => (12, "AM"),
+            1..=11 => (hour, "AM"),
+            12 => (12, "PM"),
+            _ => (hour - 12, "PM"),
+        };
+        format!("{hour12}:{minute:02} {meridiem}")
+    }
+}
+
 /// Returns the current local time as 24-hour `HH:MM` (used for optional whisper timestamps).
 pub fn local_time_hhmm() -> String {
-    let (_, _, _, hour, minute, _) = system_time_to_ymd_hms(SystemTime::now());
-    format!("{hour:02}:{minute:02}")
+    let (hour, minute) = local_now_hm();
+    format_time_hm(hour, minute, true)
 }
 
 fn append_line_to(path: &Path, line: &str) -> io::Result<()> {
@@ -902,6 +925,34 @@ mod tests {
     #[test]
     fn civil_date_epoch() {
         assert_eq!(system_time_to_ymd_hms(UNIX_EPOCH), (1970, 1, 1, 0, 0, 0));
+    }
+
+    #[test]
+    fn format_time_hm_supports_12h_and_24h() {
+        let cases = [
+            (0, 5, "12:05 AM", "00:05"),
+            (7, 53, "7:53 AM", "07:53"),
+            (12, 0, "12:00 PM", "12:00"),
+            (19, 53, "7:53 PM", "19:53"),
+            (23, 59, "11:59 PM", "23:59"),
+        ];
+        for (h, m, expected_12h, expected_24h) in cases {
+            assert_eq!(format_time_hm(h, m, false), expected_12h);
+            assert_eq!(format_time_hm(h, m, true), expected_24h);
+        }
+    }
+
+    #[test]
+    fn local_time_hhmm_uses_local_system_time() {
+        let (_, _, _, bh, bm, _) = local_now_ymd_hms();
+        let actual = local_time_hhmm();
+        let (_, _, _, ah, am, _) = local_now_ymd_hms();
+        let before = format_time_hm(bh, bm, true);
+        let after = format_time_hm(ah, am, true);
+        assert!(
+            actual == before || actual == after,
+            "expected local time {before} or {after}, got {actual}"
+        );
     }
 
     #[test]
