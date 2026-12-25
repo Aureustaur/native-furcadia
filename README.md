@@ -6,7 +6,7 @@
 
   **A fast, standalone native desktop client for exploring Furcadia dreams, trading, roleplaying, and keeping up with the people you know — on Linux, Windows, and macOS, with no Wine required.**
 
-  [![Version: v3.4.7](https://img.shields.io/badge/Version-v3.4.7-success.svg)](https://github.com/Aureustaur/native-furcadia/releases)
+  [![Version: v3.4.8](https://img.shields.io/badge/Version-v3.4.8-success.svg)](https://github.com/Aureustaur/native-furcadia/releases)
   [![License: CC BY-NC-SA 4.0](https://img.shields.io/badge/License-CC_BY--NC--SA_4.0-blue.svg)](LICENSE)
   [![Platform: Linux | Windows | macOS](https://img.shields.io/badge/Platform-Linux_%7C_Windows_%7C_macOS-orange.svg)](#get-the-client)
   [![Stack: Rust | egui](https://img.shields.io/badge/Stack-Rust_%7C_egui-red.svg)](#why-native-furcadia)
@@ -256,7 +256,7 @@ Local configuration is stored at `~/.config/furcadia-native/config.ini` on Linux
 
 ## Project status
 
-The current release is **v3.4.7**. It switches live whisper timestamps from UTC to local system time and adds a synced 12-hour / 24-hour format setting under **Settings → Whispers & Chat Behavior**.
+The current release is **v3.4.8**. It adds a synced **Replace "You say" with your name** setting under **Settings → Whispers & Chat Behavior** so your own Main Chat speech displays and logs as `<Name>: ...` instead of `You say, "..."`.
 
 See [`CHANGELOG.md`](CHANGELOG.md) for the full release history, and [`ROADMAP.md`](ROADMAP.md) for planned work.
 

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.4.8] - 2026-12-25
+
+### Added
+
+- Added a **Replace "You say" with your name** setting under **Settings → Whispers & Chat Behavior** (persisted in `config.ini` as `replace_you_say` and synced across devices, off by default). When enabled, your own Main Chat speech (`You say, "..."`) displays live as `<Character Name>: ...` with a clickable name link and preserves formatting, links, images, and your speech color, and saves in that format to chat logs.
+
 ## [3.4.7] - 2026-12-23
 
 ### Added
