@@ -156,6 +156,94 @@ pub fn parse_chat_line(input: &str) -> ChatLine {
     ChatLine { channel, spans }
 }
 
+/// Rewrites Furcadia's own-speech echo (`<font color='myspeech'>You say, "..."</font>`)
+/// to `<Character Name>: ...` with a clickable `name://` speaker link while preserving
+/// inline formatting, links, images, and `myspeech` styling.
+///
+/// Returns `None` if `character_name` is empty/`"Unknown"` or if `line` does not match
+/// the exact `myspeech` `You say, "..."` wrapper.
+pub fn rewrite_you_say_line(line: &ChatLine, character_name: &str) -> Option<ChatLine> {
+    let display_name = character_name.trim().replace('|', " ");
+    if display_name.is_empty() || display_name.eq_ignore_ascii_case("Unknown") {
+        return None;
+    }
+
+    let first_style = match line.spans.first()? {
+        ChatSpan::Text { text, style }
+            if style.link.is_none()
+                && style
+                    .color
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case("myspeech"))
+                && text.starts_with("You say, \"") =>
+        {
+            style.clone()
+        }
+        _ => return None,
+    };
+
+    let mut body_spans = line.spans.clone();
+    if let Some(ChatSpan::Text { text, .. }) = body_spans.first_mut() {
+        *text = text.strip_prefix("You say, \"")?.to_owned();
+    }
+
+    match body_spans.last_mut()? {
+        ChatSpan::Text { text, style }
+            if style.link.is_none()
+                && style
+                    .color
+                    .as_deref()
+                    .is_some_and(|c| c.eq_ignore_ascii_case("myspeech")) =>
+        {
+            *text = text.strip_suffix('"')?.to_owned();
+        }
+        _ => return None,
+    }
+
+    let short_name = display_name.replace(' ', "|");
+    let name_style = ChatStyle {
+        link: Some(format!("name://{short_name}")),
+        ..first_style.clone()
+    };
+
+    let mut spans = Vec::with_capacity(body_spans.len() + 2);
+    spans.push(ChatSpan::Text {
+        text: display_name,
+        style: name_style,
+    });
+    spans.push(ChatSpan::Text {
+        text: ": ".to_owned(),
+        style: first_style,
+    });
+
+    for span in body_spans {
+        match span {
+            ChatSpan::Text { text, style } => {
+                if text.is_empty() {
+                    continue;
+                }
+                if let Some(ChatSpan::Text {
+                    text: prev,
+                    style: prev_style,
+                }) = spans.last_mut()
+                {
+                    if prev_style == &style {
+                        prev.push_str(&text);
+                        continue;
+                    }
+                }
+                spans.push(ChatSpan::Text { text, style });
+            }
+            ChatSpan::Image { .. } => spans.push(span),
+        }
+    }
+
+    Some(ChatLine {
+        channel: line.channel.clone(),
+        spans,
+    })
+}
+
 /// Returns `true` only when the slice between `<` and `>` looks like an actual
 /// HTML/Furcadia markup tag (e.g. `font color='whisper'`, `/name`, `br/`), so
 /// literal `<` characters in chat (like `>.<`, `<3`, or `a < b`) do not swallow
@@ -781,5 +869,123 @@ mod tests {
         let no_suffix = r#"[ Alty|Bunnie whispers, ":smiles ✨" ]"#;
         let (parsed_ns, range_ns) = parse_whisper_line_with_range(no_suffix).unwrap();
         assert_eq!(&no_suffix[range_ns], parsed_ns.body);
+    }
+
+    #[test]
+    fn rewrite_you_say_line_formats_simple_and_piped_names() {
+        let line = parse_chat_line("<font color='myspeech'>You say, \"Hello world!\"</font>");
+        let rewritten = rewrite_you_say_line(&line, "Bentlay|Karthorn").unwrap();
+        assert_eq!(rewritten.to_plain_text(), "Bentlay Karthorn: Hello world!");
+        assert_eq!(rewritten.spans.len(), 2);
+        assert!(matches!(
+            &rewritten.spans[0],
+            ChatSpan::Text { text, style }
+                if text == "Bentlay Karthorn"
+                    && style.color.as_deref() == Some("myspeech")
+                    && style.link.as_deref() == Some("name://Bentlay|Karthorn")
+        ));
+        assert!(matches!(
+            &rewritten.spans[1],
+            ChatSpan::Text { text, style }
+                if text == ": Hello world!"
+                    && style.color.as_deref() == Some("myspeech")
+                    && style.link.is_none()
+        ));
+    }
+
+    #[test]
+    fn rewrite_you_say_line_preserves_formatting_links_and_images() {
+        let formatted = parse_chat_line(
+            "<font color='myspeech'>You say, \"<b>Bold</b> and <i>italic</i> <a href='https://example.com'>site</a> furc://vinca/\"</font>",
+        );
+        let out = rewrite_you_say_line(&formatted, "Aureus").unwrap();
+        assert_eq!(
+            out.to_plain_text(),
+            "Aureus: Bold and italic site furc://vinca/"
+        );
+        assert!(matches!(
+            &out.spans[1],
+            ChatSpan::Text { text, style } if text == ": " && style.color.as_deref() == Some("myspeech")
+        ));
+        assert!(out.spans.iter().any(|s| matches!(
+            s,
+            ChatSpan::Text { text, style } if text == "Bold" && style.bold
+        )));
+        assert!(out.spans.iter().any(|s| matches!(
+            s,
+            ChatSpan::Text { text, style } if text == "italic" && style.italic
+        )));
+        assert!(out.spans.iter().any(|s| matches!(
+            s,
+            ChatSpan::Text { text, style } if text == "site" && style.link.as_deref() == Some("https://example.com")
+        )));
+        assert!(out.spans.iter().any(|s| matches!(
+            s,
+            ChatSpan::Text { text, style } if text == "furc://vinca/" && style.link.as_deref() == Some("furc://vinca/")
+        )));
+
+        let with_start_img = parse_chat_line(
+            "<font color='myspeech'>You say, \"<img src='fsh://system.fsh:1' alt=':)' /> hi <img src='fsh://system.fsh:2' alt=';)' />\"</font>",
+        );
+        let out_img = rewrite_you_say_line(&with_start_img, "Aureus").unwrap();
+        assert_eq!(out_img.to_plain_text(), "Aureus: [:)] hi [;)]");
+        assert!(matches!(&out_img.spans[2], ChatSpan::Image { alt: Some(alt), .. } if alt == ":)"));
+        assert!(matches!(&out_img.spans[4], ChatSpan::Image { alt: Some(alt), .. } if alt == ";)"));
+    }
+
+    #[test]
+    fn rewrite_you_say_line_handles_quotes_utf8_and_empty_body() {
+        let quoted =
+            parse_chat_line("<font color='myspeech'>You say, \"She said \"hi\" to me.\"</font>");
+        assert_eq!(
+            rewrite_you_say_line(&quoted, "Aureus")
+                .unwrap()
+                .to_plain_text(),
+            "Aureus: She said \"hi\" to me."
+        );
+
+        let utf8 = parse_chat_line("<font color='myspeech'>You say, \"🦊 café\"</font>");
+        assert_eq!(
+            rewrite_you_say_line(&utf8, "Aureus")
+                .unwrap()
+                .to_plain_text(),
+            "Aureus: 🦊 café"
+        );
+
+        let empty = parse_chat_line("<font color='myspeech'>You say, \"\"</font>");
+        assert_eq!(
+            rewrite_you_say_line(&empty, "Aureus")
+                .unwrap()
+                .to_plain_text(),
+            "Aureus: "
+        );
+    }
+
+    #[test]
+    fn rewrite_you_say_line_ignores_non_matching_lines_and_unknown_name() {
+        let myspeech = parse_chat_line("<font color='myspeech'>You say, \"hi\"</font>");
+        assert!(rewrite_you_say_line(&myspeech, "").is_none());
+        assert!(rewrite_you_say_line(&myspeech, "   ").is_none());
+        assert!(rewrite_you_say_line(&myspeech, "Unknown").is_none());
+        assert!(rewrite_you_say_line(&myspeech, "unknown").is_none());
+
+        let other = parse_chat_line(
+            "<font color='speech'><name shortname='bob'>Bob</name>: You say, \"hi\"</font>",
+        );
+        assert!(rewrite_you_say_line(&other, "Aureus").is_none());
+
+        let emit = parse_chat_line("<font color='emit'>You say, \"hi\"</font>");
+        assert!(rewrite_you_say_line(&emit, "Aureus").is_none());
+
+        let plain = parse_chat_line("You say, \"hi\"");
+        assert!(rewrite_you_say_line(&plain, "Aureus").is_none());
+
+        let whisper = parse_chat_line(
+            "<font color='whisper'>[ You whisper \"hi\" to <name shortname='bob'>Bob</name>. ]</font>",
+        );
+        assert!(rewrite_you_say_line(&whisper, "Aureus").is_none());
+
+        let unclosed = parse_chat_line("<font color='myspeech'>You say, \"hi</font>");
+        assert!(rewrite_you_say_line(&unclosed, "Aureus").is_none());
     }
 }

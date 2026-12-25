@@ -24,8 +24,8 @@ pub mod world;
 pub use assets::{AssetLocator, Palette};
 pub use auth::{fetch_account_characters, parse_clogin_xml, AccountInfo, AuthError, CharacterSummary};
 pub use chat::{
-    parse_chat_line, parse_whisper_line, parse_whisper_line_with_range, unescape_html, ChatLine,
-    ChatSpan, ChatStyle, ParsedWhisper,
+    parse_chat_line, parse_whisper_line, parse_whisper_line_with_range, rewrite_you_say_line,
+    unescape_html, ChatLine, ChatSpan, ChatStyle, ParsedWhisper,
 };
 pub use client::{ClientError, ConnectionConfig, FurcadiaClient, SessionState};
 pub use config::{ClientConfig, SavedAccount};

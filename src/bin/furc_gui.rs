@@ -83,7 +83,7 @@ use furcadia_client::{
         load_shared_whisper_log, load_whisper_log, peer_shortname_key, prune_old_logs,
         SHARED_LOG_GROUP,
     },
-    parse_chat_line, parse_whisper_line, parse_whisper_line_with_range,
+    parse_chat_line, parse_whisper_line, parse_whisper_line_with_range, rewrite_you_say_line,
     tray::{spawn_tray, TrayAction, TrayHandle},
     unescape_html,
     win_import::{discover_default_windows_furcadia_dirs, import_windows_furcadia_dir},
@@ -2638,6 +2638,8 @@ struct FurcadiaApp {
     whisper_timestamps: bool,
     /// Format live whisper-tab timestamps as 24-hour (`HH:MM`) instead of 12-hour (`H:MM AM/PM`).
     whisper_timestamps_24h: bool,
+    /// Replace `You say, "..."` in Main Chat with `<Character Name>: ...`.
+    replace_you_say: bool,
     whisper_emote_in_whisper: bool,
     last_dice_roll_at: Option<Instant>,
     settings_tab: usize,
@@ -3322,6 +3324,7 @@ impl FurcadiaApp {
             whisper_open_tab_on_incoming: cfg.whisper_open_tab_on_incoming,
             whisper_timestamps: cfg.whisper_timestamps,
             whisper_timestamps_24h: cfg.whisper_timestamps_24h,
+            replace_you_say: cfg.replace_you_say,
             whisper_emote_in_whisper: cfg.whisper_emote_in_whisper,
             last_dice_roll_at: None,
             settings_tab: 0,
@@ -3510,6 +3513,7 @@ impl FurcadiaApp {
             whisper_open_tab_on_incoming: self.whisper_open_tab_on_incoming,
             whisper_timestamps: self.whisper_timestamps,
             whisper_timestamps_24h: self.whisper_timestamps_24h,
+            replace_you_say: self.replace_you_say,
             whisper_emote_in_whisper: self.whisper_emote_in_whisper,
             dream_bookmarks: self.dream_bookmarks.clone(),
             ignore_list: self.ignore_list.clone(),
@@ -9095,7 +9099,11 @@ impl FurcadiaApp {
                     if self.active_chat_tab.is_some() {
                         self.main_chat_unread += 1;
                     }
-                    self.log_chat_line(&plain);
+                    let logged_plain = self
+                        .replace_you_say
+                        .then(|| rewrite_you_say_line(&line, &me).map(|l| l.to_plain_text()))
+                        .flatten();
+                    self.log_chat_line(logged_plain.as_deref().unwrap_or(&plain));
                     push_bounded_chat_line(&mut self.chat_log, line);
                     if self.active_chat_tab.is_none() && self.chat_pinned_to_bottom {
                         self.chat_scroll_to_bottom = true;
@@ -11817,6 +11825,18 @@ impl FurcadiaApp {
                     });
                 });
             });
+            if ui
+                .checkbox(
+                    &mut self.replace_you_say,
+                    "Replace \"You say\" with your name",
+                )
+                .on_hover_text(
+                    "Show your own Main Chat speech as Name: message instead of You say, \"message\".",
+                )
+                .changed()
+            {
+                self.save_config();
+            }
             ui.horizontal(|ui| {
                 ui.label("Dice roll expression:");
                 if ui
@@ -16018,9 +16038,14 @@ fn render_log_viewer_window(&mut self, ctx: &egui::Context) {
                             }
                         } else {
                             for line in &self.chat_log {
+                                let rewritten = self
+                                    .replace_you_say
+                                    .then(|| rewrite_you_say_line(line, &self_name))
+                                    .flatten();
+                                let display_line = rewritten.as_ref().unwrap_or(line);
                                 render_chat_line(
                                     ui,
-                                    line,
+                                    display_line,
                                     None,
                                     &mut chat_action,
                                     &self.smiley_textures,
